@@ -1,4 +1,7 @@
-export type TripStatus = 'needs_clarification' | 'completed' | 'failed'
+import type { ChatMessage } from './conversation.ts'
+import type { TripResponse, TripStatus } from './trip.ts'
+
+export type { TripStatus }
 
 /** Only the trip fields the landing page reads. The full contract lives in backend/app/schemas/trip.py. */
 export interface TripSummary {
@@ -19,12 +22,21 @@ export interface TemporaryChatResponse {
   temp_token: string | null
   context_message_count: number
   expires_in_seconds: number
-  trip: TripSummary
+  trip: TripResponse
 }
 
-export interface PlannerMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  trip?: TripSummary
+export type ProgressStage = 'intent' | 'research' | 'planning' | 'validation' | 'response'
+export type ProgressStatus = 'pending' | 'started' | 'completed' | 'degraded'
+export type PlanningProgress = Record<ProgressStage, ProgressStatus>
+
+export interface PlannerMessage extends Pick<ChatMessage, 'id' | 'role' | 'content'> {
+  trip?: TripResponse
+}
+
+export const INITIAL_PLANNING_PROGRESS: PlanningProgress = {
+  intent: 'pending',
+  research: 'pending',
+  planning: 'pending',
+  validation: 'pending',
+  response: 'pending',
 }

@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiRequest, hasSessionHint, readCookie } from './apiClient.ts'
+import {
+  ApiError,
+  apiRequest,
+  friendlyApiMessage,
+  hasSessionHint,
+  readCookie,
+  retryAfterSeconds,
+} from './apiClient.ts'
 
-function jsonResponse(status: number, body: unknown) {
-  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...headers },
+  })
 }
 
 describe('apiClient', () => {
@@ -53,7 +63,46 @@ describe('apiClient', () => {
 
     const error = await apiRequest('/api/v1/auth/signup', { method: 'POST', body: {} }).catch((e) => e)
     expect(error).toBeInstanceOf(ApiError)
+    if (!(error instanceof ApiError)) throw new Error('Expected ApiError')
     expect(error).toMatchObject({ status: 409, code: 'email_already_registered', requestId: 'r1' })
+    expect(error.message).toBe('Email is already registered.')
+  })
+
+  it('reads Retry-After and includes the wait in rate-limit errors', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        429,
+        { error: { code: 'rate_limited', message: 'Slow down.', request_id: 'r2' } },
+        { 'Retry-After': '17' },
+      ),
+    )
+
+    await expect(apiRequest('/api/v1/conversations')).rejects.toMatchObject({
+      status: 429,
+      retryAfterSeconds: 17,
+      message: 'Too many requests. Please wait 17 seconds and try again.',
+    })
+    expect(retryAfterSeconds('Wed, 21 Oct 2026 07:28:00 GMT', Date.parse('2026-10-21T07:27:50Z'))).toBe(10)
+  })
+
+  it('re-reads the CSRF cookie and retries a failed mutation exactly once', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(403, { error: { code: 'csrf_validation_failed', message: 'CSRF validation failed.' } }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true }))
+
+    await expect(apiRequest('/api/v1/conversations', { method: 'POST', body: {} })).resolves.toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('maps the requested common status messages', () => {
+    expect(friendlyApiMessage(401)).toContain('sign in')
+    expect(friendlyApiMessage(403)).toContain('Refresh')
+    expect(friendlyApiMessage(404)).toContain('no longer available')
+    expect(friendlyApiMessage(409, undefined, 'planning_already_running')).toContain('already running')
+    expect(friendlyApiMessage(422)).toContain('trip details')
+    expect(friendlyApiMessage(503)).toContain('temporarily unavailable')
   })
 
   it('survives a non-JSON error and a network failure', async () => {

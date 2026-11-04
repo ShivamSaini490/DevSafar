@@ -46,7 +46,15 @@ export function ChatPage() {
               }}
             />
           ) : (
-            <ChatMessages messages={messages} isSending={isSending} error={error} />
+            <ChatMessages
+              messages={messages}
+              isSending={isSending}
+              error={error}
+              onFillFollowup={(prompt) => {
+                setDraft(prompt)
+                inputRef.current?.focus()
+              }}
+            />
           )}
         </div>
       </main>

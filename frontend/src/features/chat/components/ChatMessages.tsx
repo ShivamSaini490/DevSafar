@@ -2,6 +2,7 @@ import { motion } from 'framer-motion'
 import { AlertTriangle } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import type { PlannerMessage, TripSummary } from '../../../types/chat.ts'
+import { TripResultView } from '../../itinerary/TripResultView.tsx'
 
 function tripStatusLabel(trip: TripSummary): string {
   if (trip.status === 'needs_clarification') return 'Needs a detail from you'
@@ -11,7 +12,7 @@ function tripStatusLabel(trip: TripSummary): string {
   return 'Feasibility not confirmed'
 }
 
-function Message({ message }: { message: PlannerMessage }) {
+function Message({ message, onFillFollowup }: { message: PlannerMessage; onFillFollowup?: (text: string) => void }) {
   if (message.role === 'user') {
     return <p className="ml-10 self-end whitespace-pre-wrap rounded-2xl rounded-br-md bg-teal px-4 py-2.5 text-white">{message.content}</p>
   }
@@ -19,7 +20,7 @@ function Message({ message }: { message: PlannerMessage }) {
   return (
     <div className="mr-6 flex flex-col gap-2">
       <p className="whitespace-pre-wrap rounded-2xl rounded-bl-md bg-paper px-4 py-2.5 text-ink-soft">{message.content}</p>
-      {message.trip && (
+      {message.trip && !message.trip.notices?.length && (
         <>
           <p className="eyebrow !text-[11px] text-teal">{tripStatusLabel(message.trip)}</p>
           {message.trip.warnings.map((warning) => (
@@ -30,6 +31,7 @@ function Message({ message }: { message: PlannerMessage }) {
           ))}
         </>
       )}
+      {message.trip && <TripResultView trip={message.trip} onFillFollowup={onFillFollowup} />}
     </div>
   )
 }
@@ -38,9 +40,10 @@ interface ChatMessagesProps {
   messages: PlannerMessage[]
   isSending: boolean
   error: string | null
+  onFillFollowup?: (text: string) => void
 }
 
-export function ChatMessages({ messages, isSending, error }: ChatMessagesProps) {
+export function ChatMessages({ messages, isSending, error, onFillFollowup }: ChatMessagesProps) {
   const endRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -50,7 +53,7 @@ export function ChatMessages({ messages, isSending, error }: ChatMessagesProps) 
   return (
     <div className="flex flex-col gap-4" aria-live="polite">
       {messages.map((message) => (
-        <Message key={message.id} message={message} />
+        <Message key={message.id} message={message} onFillFollowup={onFillFollowup} />
       ))}
 
       {isSending && (

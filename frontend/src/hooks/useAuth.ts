@@ -18,9 +18,10 @@ async function fetchMe(): Promise<User | null> {
 
 export function useAuth() {
   const queryClient = useQueryClient()
+  const sessionHint = hasSessionHint()
 
   // Guests have no CSRF cookie, so they never trigger a 401 on the landing page.
-  const me = useQuery({ queryKey: ME_KEY, queryFn: fetchMe, enabled: hasSessionHint(), staleTime: 60_000 })
+  const me = useQuery({ queryKey: ME_KEY, queryFn: fetchMe, enabled: sessionHint, staleTime: 60_000 })
 
   const login = useMutation({
     mutationFn: (payload: LoginPayload) => authApi.login(payload),
@@ -41,5 +42,5 @@ export function useAuth() {
     onSettled: () => queryClient.setQueryData(ME_KEY, null),
   })
 
-  return { user: me.data ?? null, login, signup, logout }
+  return { user: me.data ?? null, isCheckingSession: sessionHint && me.isPending, login, signup, logout }
 }

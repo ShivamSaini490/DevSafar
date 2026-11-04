@@ -13,7 +13,7 @@ export function SignInForm() {
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    login.mutate({ email, password }, { onSuccess: () => navigate('/') })
+    login.mutate({ email, password }, { onSuccess: () => navigate('/chat') })
   }
 
   return (

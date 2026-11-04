@@ -7,7 +7,7 @@ const HIGHLIGHTS = ['Route intelligence', 'Budget visualizations', '7-day saved 
 
 export function SignInPage() {
   const { user } = useAuth()
-  if (user) return <Navigate to="/" replace />
+  if (user) return <Navigate to="/chat" replace />
 
   return (
     <AuthLayout
