@@ -1,21 +1,27 @@
 import { ArrowLeft } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { Logo } from '../components/common/Logo.tsx'
 import { ChatInput } from '../features/chat/components/ChatInput.tsx'
 import { ChatMessages } from '../features/chat/components/ChatMessages.tsx'
 import { ChatWelcome } from '../features/chat/components/ChatWelcome.tsx'
+import { SavedChatPage } from '../features/chat/saved/SavedChatPage.tsx'
 import { TemporaryChatBanner } from '../features/temporary-chat/TemporaryChatBanner.tsx'
 import { useTemporaryChat } from '../features/temporary-chat/useTemporaryChat.ts'
 import { useAuth } from '../hooks/useAuth.ts'
 
 /** Temporary chat is the only mode so far. Saved chats and the sidebar arrive with their own module. */
 export function ChatPage() {
-  const { user } = useAuth()
+  const { conversationId } = useParams<{ conversationId: string }>()
+  const { user, isCheckingSession } = useAuth()
   const { messages, isSending, error, send } = useTemporaryChat()
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const isEmpty = messages.length === 0 && !error
+
+  if (user || isCheckingSession || conversationId) {
+    return <SavedChatPage routeConversationId={conversationId} />
+  }
 
   return (
     <div className="flex h-svh flex-col bg-white text-ink-soft">
