@@ -59,6 +59,10 @@ Hinglish output is intentionally Roman script.
 | `notice.budget_exceeded` | The known subtotal exceeds the requested budget. | Known subtotal requested budget se zyada hai. |
 | `notice.infeasible` | The current plan is infeasible under the known constraints. | Current plan known constraints ke under feasible nahi hai. |
 | `notice.requested_mode_unavailable` | The requested {mode} option is not estimable, so another estimable mode is recommended. | Requested {mode} option estimate nahi ho pa raha, isliye doosra estimable mode recommend kiya hai. |
+| `notice.train_numbers_needed` | A verified train fare endpoint is unavailable; train prices remain formula estimates. | Verified train fare endpoint available nahi hai; train prices formula estimates hi hain. |
+| `notice.weather_too_far` | Forecast not available that far ahead. | Itni door ki date ka forecast available nahi hai. |
+| `notice.weather_stale` | Showing a recent current-conditions snapshot, not a forecast. | Recent current-conditions snapshot dikha raha hoon, forecast nahi. |
+| `notice.unofficial_bus_source` | Bus results use an unofficial scraped listing; verify with the operator. | Bus results unofficial scraped listing se hain; operator ke saath verify karein. |
 | `recommendation.no_estimable_mode` | No mode has enough distance data for a recommendation. | Recommendation ke liye kisi mode ka distance data enough nahi hai. |
 | `recommendation.deadline_cheapest` | Cheapest estimated mode that meets the return deadline. | Return deadline meet karne wala sabse sasta estimated mode. |
 | `recommendation.deadline_fastest` | Fastest estimated mode that meets the return deadline. | Return deadline meet karne wala sabse fast estimated mode. |
@@ -87,6 +91,16 @@ Hinglish output is intentionally Roman script.
 | `price.mixed_total` | Mixed planning total; provider search results are not confirmed bookings | Mixed planning total; provider search results confirmed bookings nahi hain |
 | `price.provider_transport_total` | Provider search results summed for planning; not a confirmed booking | Provider search results planning ke liye sum kiye gaye hain; confirmed booking nahi hai |
 | `price.provider_hotel_total` | Listed hotel search range; not a confirmed booking | Listed hotel search range; confirmed booking nahi hai |
+| `price.train_calculated` | Calculated formula fare; availability not checked | Calculated formula fare; availability check nahi hui |
+| `price.bus_unofficial` | Unofficial source (scraped listing); search result, not a confirmed booking | Unofficial source (scraped listing); confirmed booking nahi hai |
+| `weather.summary` | {condition}; {minimum}–{maximum}°C | {condition}; {minimum}–{maximum}°C |
+| `weather.unavailable` | Weather forecast unavailable | Weather forecast available nahi hai |
+| `weather.condition.clear` | Clear | Clear |
+| `weather.condition.cloudy` | Cloudy | Cloudy |
+| `weather.condition.rain` | Rain likely | Rain likely |
+| `weather.condition.snow` | Snow likely | Snow likely |
+| `weather.condition.storm` | Storm possible | Storm possible |
+| `weather.condition.variable` | Variable conditions | Variable conditions |
 | `booking.opening_provider` | Opening a provider page is not a confirmed booking. | Provider page kholna confirmed booking nahi hai. |
 | `booking.flight_caveat` | Flights may require the nearest airport; verify availability for this city. | Flight ke liye nearest airport chahiye ho sakta hai; is city ki availability verify karein. |
 | `booking.search_irctc` | Search trains on IRCTC | IRCTC par Train search karein |
@@ -100,6 +114,8 @@ Hinglish output is intentionally Roman script.
 | `data_source.reason.quota_exhausted` | Source quota is exhausted. | Source quota exhaust ho gaya hai. |
 | `data_source.reason.timeout` | Source timed out. | Source timeout ho gaya. |
 | `data_source.reason.provider_error` | Source provider returned an error. | Source provider ne error return kiya. |
+| `data_source.reason.auth_failed` | Source authentication failed. | Source authentication fail hui. |
+| `data_source.reason.no_results` | Source returned no matching results. | Source se matching results nahi mile. |
 | `data_source.reason.no_document_for_destination` | No destination document was found. | Destination ke liye document nahi mila. |
 | `data_source.reason.circuit_open` | Source circuit is temporarily open. | Source circuit temporarily open hai. |
 | `failure.planning_timeout` | Trip planning timed out. Please try again. | Trip planning timeout ho gaya. Please dobara try karein. |

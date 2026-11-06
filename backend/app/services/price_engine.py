@@ -2,12 +2,13 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from statistics import median
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from uuid import UUID
 
 from redis.asyncio import Redis
@@ -15,23 +16,34 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.i18n.messages import Language, message
+from app.integrations.apify_bus import ApifyBusProvider, BusCandidate, BusProviderResult
 from app.integrations.base import ProviderFailure
+from app.integrations.maps_provider import GeoPoint
+from app.integrations.railradar_trains import (
+    RailRadarTrainsProvider,
+    TrainCandidate,
+    TrainProviderResult,
+    resolve_station_code,
+)
 from app.integrations.serpapi_flights import FlightProviderResult, SerpApiFlightsProvider
 from app.integrations.serpapi_hotels import SerpApiHotelsProvider
+from app.integrations.weather import WeatherProvider, WeatherProviderResult
 from app.repositories.price_history_repository import (
     PriceHistoryRepository,
     PriceHistoryWrite,
 )
 from app.schemas.common import DataSource, DataSourceReason, PriceQuote
 from app.schemas.hotel import HotelOption
-from app.schemas.transport import RouteLeg, TransportOption
-from app.schemas.trip import ModeComparison, TripRequirements
+from app.schemas.transport import RouteLeg, SurfaceSearchAlternative, TransportOption
+from app.schemas.trip import ModeComparison, TripRequirements, WeatherForecast
 from app.services.fare_estimator import FareEstimatePlan, FareEstimator
+from app.utils.datetime_utils import INDIA_TIME_ZONE
 
 logger = logging.getLogger(__name__)
 BookingBucket = Literal["same_day", "1_7_days", "8_30_days", "31_plus"]
 QUOTA_WARNING = message("notice.live_search_quota", "en")
 NO_MATCH_NOTE = message("price.no_matching_service", "en")
+T = TypeVar("T")
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +140,57 @@ return 2
         return "monthly" if result == 0 else "trip" if result == 1 else "ok"
 
 
+class ProviderCallQuota:
+    _SCRIPT = """
+local monthly = tonumber(redis.call('GET', KEYS[1]) or '0')
+local trip = tonumber(redis.call('GET', KEYS[2]) or '0')
+local minute = tonumber(redis.call('GET', KEYS[3]) or '0')
+if monthly >= tonumber(ARGV[1]) then return 0 end
+if trip >= tonumber(ARGV[2]) then return 1 end
+if tonumber(ARGV[3]) >= 0 and minute >= tonumber(ARGV[3]) then return 2 end
+redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], 3456000)
+redis.call('INCR', KEYS[2])
+redis.call('EXPIRE', KEYS[2], 86400)
+if tonumber(ARGV[3]) >= 0 then
+  redis.call('INCR', KEYS[3])
+  redis.call('EXPIRE', KEYS[3], 120)
+end
+return 3
+"""
+
+    def __init__(self, redis: Redis) -> None:
+        self.redis = redis
+
+    async def reserve(
+        self,
+        provider: str,
+        trip_id: UUID,
+        *,
+        now: datetime,
+        monthly_budget: int,
+        trip_budget: int,
+        per_minute: int | None = None,
+    ) -> Literal["ok", "monthly", "trip", "minute"]:
+        result = int(
+            await self.redis.eval(
+                self._SCRIPT,
+                3,
+                f"price:{provider}:month:{now:%Y-%m}",
+                f"price:{provider}:trip:{trip_id}",
+                f"price:{provider}:minute:{now:%Y-%m-%dT%H:%M}",
+                monthly_budget,
+                trip_budget,
+                per_minute if per_minute is not None else -1,
+            )
+        )
+        logger.info(
+            "Provider call counter checked",
+            extra={"provider": provider, "quota_result": result},
+        )
+        return ("monthly", "trip", "minute", "ok")[result]
+
+
 class PriceEngine:
     def __init__(
         self,
@@ -137,6 +200,10 @@ class PriceEngine:
         *,
         flights: SerpApiFlightsProvider | None = None,
         hotels: SerpApiHotelsProvider | None = None,
+        trains: RailRadarTrainsProvider | None = None,
+        buses: ApifyBusProvider | None = None,
+        weather: WeatherProvider | None = None,
+        geocode: Callable[[str], Awaitable[GeoPoint | None]] | None = None,
         now_provider: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.settings = settings
@@ -144,7 +211,12 @@ class PriceEngine:
         self.session_factory = session_factory
         self.flights = flights
         self.hotels = hotels
+        self.trains = trains
+        self.buses = buses
+        self.weather = weather
+        self.geocode = geocode
         self.quota = SerpApiQuota(redis, settings)
+        self.provider_quota = ProviderCallQuota(redis)
         self.now_provider = now_provider
 
     async def enrich_plan(
@@ -154,21 +226,77 @@ class PriceEngine:
         requirements: TripRequirements,
         plan: FareEstimatePlan,
         persist_history: bool = True,
-    ) -> tuple[FareEstimatePlan, list[DataSource], list[str]]:
+    ) -> tuple[FareEstimatePlan, list[DataSource], list[str], list[WeatherForecast]]:
         flight_options = [item for item in plan.transport_options if item.mode == "flight"]
-        other_options = [item for item in plan.transport_options if item.mode != "flight"]
-        flight_task = self._enrich_flights(
-            trip_id=trip_id, requirements=requirements, options=flight_options,
-            persist_history=persist_history,
+        train_options = [item for item in plan.transport_options if item.mode == "train"]
+        bus_options = [item for item in plan.transport_options if item.mode == "bus"]
+        other_options = [
+            item for item in plan.transport_options if item.mode not in {"flight", "train", "bus"}
+        ]
+        flight_task = self._timed(
+            "flights",
+            self._enrich_flights(
+                trip_id=trip_id,
+                requirements=requirements,
+                options=flight_options,
+                persist_history=persist_history,
+            ),
         )
-        hotel_task = self._enrich_hotels(
-            trip_id=trip_id, requirements=requirements, formulas=plan.hotels,
-            persist_history=persist_history,
+        train_task = self._timed(
+            "trains",
+            self._enrich_trains(
+                trip_id=trip_id,
+                requirements=requirements,
+                options=train_options,
+                persist_history=persist_history,
+            ),
         )
-        (enriched_flights, flight_tried, warnings), (
-            enriched_hotels, hotel_tried, hotel_warnings,
-        ) = await asyncio.gather(flight_task, hotel_task)
+        bus_task = self._timed(
+            "buses",
+            self._enrich_buses(
+                trip_id=trip_id,
+                requirements=requirements,
+                options=bus_options,
+                persist_history=persist_history,
+            ),
+        )
+        hotel_task = self._timed(
+            "hotels",
+            self._enrich_hotels(
+                trip_id=trip_id,
+                requirements=requirements,
+                formulas=plan.hotels,
+                persist_history=persist_history,
+            ),
+        )
+        weather_task = self._timed("weather", self._enrich_weather(requirements))
+        (
+            (enriched_flights, flight_tried, warnings),
+            (
+                enriched_trains,
+                train_tried,
+                train_warnings,
+            ),
+            (
+                enriched_buses,
+                bus_tried,
+                bus_warnings,
+            ),
+            (
+                enriched_hotels,
+                hotel_tried,
+                hotel_warnings,
+            ),
+            (
+                weather_rows,
+                weather_tried,
+                weather_warnings,
+            ),
+        ) = await asyncio.gather(flight_task, train_task, bus_task, hotel_task, weather_task)
+        warnings.extend(train_warnings)
+        warnings.extend(bus_warnings)
         warnings.extend(hotel_warnings)
+        warnings.extend(weather_warnings)
         hotel_min, hotel_max = _hotel_bounds(enriched_hotels, plan)
         comparisons = [
             self._flight_comparison(
@@ -180,14 +308,31 @@ class PriceEngine:
                 plan=plan,
             )
             if item.mode == "flight"
+            else self._surface_comparison(
+                item,
+                enriched_trains if item.mode == "train" else enriched_buses,
+                requirements=requirements,
+                hotel_min=hotel_min,
+                hotel_max=hotel_max,
+                plan=plan,
+            )
+            if item.mode in {"train", "bus"}
             else item
             for item in plan.mode_comparison
         ]
-        route_legs = self._replace_selected_flight_legs(plan.route_legs, enriched_flights)
+        route_legs = self._replace_selected_transport_legs(
+            plan.route_legs,
+            [*enriched_flights, *enriched_trains, *enriched_buses],
+        )
         enriched_plan = replace(
             plan,
             route_legs=route_legs,
-            transport_options=[*other_options, *enriched_flights],
+            transport_options=[
+                *other_options,
+                *enriched_trains,
+                *enriched_buses,
+                *enriched_flights,
+            ],
             hotels=enriched_hotels,
             mode_comparison=comparisons,
             hotel_total_min=hotel_min,
@@ -198,21 +343,62 @@ class PriceEngine:
                 name="serpapi_flights",
                 price_type=_source_price_type(enriched_flights),
                 fetched_at=self.now_provider(),
-                status=("ok" if any(x.price.status == "live_search_result" for x in enriched_flights) else "degraded"),
+                status=(
+                    "ok"
+                    if any(x.price.status == "live_search_result" for x in enriched_flights)
+                    else "degraded"
+                ),
                 reason=_reason_from_tried(flight_tried),
                 providers_tried=list(dict.fromkeys(flight_tried)),
             ),
         ]
         if any(item.check_out > item.check_in for item in plan.hotels):
-            sources.append(DataSource(
-                name="serpapi_hotels",
-                price_type=_hotel_source_price_type(enriched_hotels),
-                fetched_at=self.now_provider(),
-                status=("ok" if any(x.total_price.status == "live_search_result" for x in enriched_hotels) else "degraded"),
-                reason=_reason_from_tried(hotel_tried),
-                providers_tried=list(dict.fromkeys(hotel_tried)),
-            ))
-        return enriched_plan, sources, list(dict.fromkeys(warnings))
+            sources.append(
+                DataSource(
+                    name="serpapi_hotels",
+                    price_type=_hotel_source_price_type(enriched_hotels),
+                    fetched_at=self.now_provider(),
+                    status=(
+                        "ok"
+                        if any(
+                            x.total_price.status == "live_search_result" for x in enriched_hotels
+                        )
+                        else "degraded"
+                    ),
+                    reason=_reason_from_tried(hotel_tried),
+                    providers_tried=list(dict.fromkeys(hotel_tried)),
+                )
+            )
+        sources.extend(
+            [
+                self._transport_source("railradar_trains", enriched_trains, train_tried),
+                self._transport_source("apify_redbus", enriched_buses, bus_tried),
+                DataSource(
+                    name="weather",
+                    price_type="unknown",
+                    fetched_at=self.now_provider(),
+                    status="ok"
+                    if weather_rows and any(x.status != "unavailable" for x in weather_rows)
+                    else "degraded",
+                    reason=_reason_from_tried(weather_tried),
+                    providers_tried=list(dict.fromkeys(weather_tried)),
+                ),
+            ]
+        )
+        return enriched_plan, sources, list(dict.fromkeys(warnings)), weather_rows
+
+    async def _timed(self, stage: str, operation: Awaitable[T]) -> T:
+        started = time.perf_counter()
+        try:
+            return await operation
+        finally:
+            logger.info(
+                "Price provider stage finished",
+                extra={
+                    "provider_stage": stage,
+                    "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+                },
+            )
 
     async def _enrich_flights(
         self,
@@ -224,14 +410,16 @@ class PriceEngine:
     ) -> tuple[list[TransportOption], list[str], list[str]]:
         if not options:
             return [], [], []
-        dates = FareEstimator.approximate_leg_dates(requirements, len(options))
+        dates = _price_leg_dates(requirements, len(options))
+
         async def enrich_one(
             option: TransportOption, travel_date: date
         ) -> tuple[TransportOption, tuple[str, ...], str | None]:
             query = PriceQuery(
                 mode="flight",
                 origin_code=FareEstimator.airport_code(option.origin),
-                destination_code=FareEstimator.airport_code(option.destination) or option.destination,
+                destination_code=FareEstimator.airport_code(option.destination)
+                or option.destination,
                 travel_date=travel_date,
                 cabin_or_class="economy",
                 passengers=requirements.travelers,
@@ -246,53 +434,56 @@ class PriceEngine:
                 language=requirements.language,
             )
             enriched = option.model_copy(
-                    update={
-                        "provider": resolved.quote.provider,
-                        "duration_minutes": (
-                            provider_result.total_duration_minutes
-                            if provider_result is not None
-                            else option.duration_minutes
-                        ),
-                        "duration_minutes_min": (
-                            provider_result.total_duration_minutes
-                            if provider_result is not None
-                            and provider_result.total_duration_minutes is not None
-                            else option.duration_minutes_min
-                        ),
-                        "duration_minutes_max": (
-                            provider_result.total_duration_minutes
-                            if provider_result is not None
-                            and provider_result.total_duration_minutes is not None
-                            else option.duration_minutes_max
-                        ),
-                        "price": resolved.quote,
-                        "travel_date": travel_date,
-                        "departure_at": provider_result.departure_at if provider_result else None,
-                        "arrival_at": provider_result.arrival_at if provider_result else None,
-                        "time_source": (
-                            "search_result"
-                            if provider_result is not None
-                            and provider_result.departure_at is not None
-                            and provider_result.arrival_at is not None
-                            else None
-                        ),
-                        "airline": provider_result.airline if provider_result else None,
-                        "stops": provider_result.stops if provider_result else None,
-                        "availability": (
-                            "unavailable"
-                            if resolved.quote.status == "unavailable"
-                            else "listed_in_search"
-                            if resolved.quote.status == "live_search_result"
-                            else "unknown"
-                        ),
-                        "note": resolved.quote.note,
-                        "alternatives": list(provider_result.alternatives) if provider_result else [],
-                    }
-                )
+                update={
+                    "provider": resolved.quote.provider,
+                    "duration_minutes": (
+                        provider_result.total_duration_minutes
+                        if provider_result is not None
+                        else option.duration_minutes
+                    ),
+                    "duration_minutes_min": (
+                        provider_result.total_duration_minutes
+                        if provider_result is not None
+                        and provider_result.total_duration_minutes is not None
+                        else option.duration_minutes_min
+                    ),
+                    "duration_minutes_max": (
+                        provider_result.total_duration_minutes
+                        if provider_result is not None
+                        and provider_result.total_duration_minutes is not None
+                        else option.duration_minutes_max
+                    ),
+                    "price": resolved.quote,
+                    "travel_date": travel_date,
+                    "departure_at": provider_result.departure_at if provider_result else None,
+                    "arrival_at": provider_result.arrival_at if provider_result else None,
+                    "time_source": (
+                        "search_result"
+                        if provider_result is not None
+                        and provider_result.departure_at is not None
+                        and provider_result.arrival_at is not None
+                        else None
+                    ),
+                    "airline": provider_result.airline if provider_result else None,
+                    "stops": provider_result.stops if provider_result else None,
+                    "availability": (
+                        "unavailable"
+                        if resolved.quote.status == "unavailable"
+                        else "listed_in_search"
+                        if resolved.quote.status == "live_search_result"
+                        else "unknown"
+                    ),
+                    "note": resolved.quote.note,
+                    "alternatives": list(provider_result.alternatives) if provider_result else [],
+                }
+            )
             return enriched, resolved.tried, resolved.warning
 
         resolved_rows = await asyncio.gather(
-            *(enrich_one(option, travel_date) for option, travel_date in zip(options, dates, strict=True))
+            *(
+                enrich_one(option, travel_date)
+                for option, travel_date in zip(options, dates, strict=True)
+            )
         )
         enriched = [row[0] for row in resolved_rows]
         all_tried = [item for row in resolved_rows for item in row[1]]
@@ -376,8 +567,12 @@ class PriceEngine:
                             "amount": str(result.amount),
                             "observed_at": result.observed_at.isoformat(),
                             "total_duration_minutes": result.total_duration_minutes,
-                            "departure_at": result.departure_at.isoformat() if result.departure_at else None,
-                            "arrival_at": result.arrival_at.isoformat() if result.arrival_at else None,
+                            "departure_at": result.departure_at.isoformat()
+                            if result.departure_at
+                            else None,
+                            "arrival_at": result.arrival_at.isoformat()
+                            if result.arrival_at
+                            else None,
                             "airline": result.airline,
                             "stops": result.stops,
                         },
@@ -398,15 +593,434 @@ class PriceEngine:
             language=language,
         )
         warning = (
-            message("notice.live_search_quota", language)
-            if provider_failure == "quota"
-            else None
+            message("notice.live_search_quota", language) if provider_failure == "quota" else None
         )
         return replace(
             fallback,
             warning=warning,
             reason=_failure_reason(provider_failure),
         ), None
+
+    async def _enrich_trains(
+        self,
+        *,
+        trip_id: UUID,
+        requirements: TripRequirements,
+        options: list[TransportOption],
+        persist_history: bool,
+    ) -> tuple[list[TransportOption], list[str], list[str]]:
+        del persist_history  # No verified RailRadar fare contract exists to persist.
+        if not options:
+            return [], [], []
+        dates = _price_leg_dates(requirements, len(options))
+        default_class = self.settings.train_default_classes.split(",")[0]
+
+        async def enrich_one(
+            option: TransportOption, travel_date: date
+        ) -> tuple[TransportOption, list[str], str | None]:
+            source = resolve_station_code(option.origin)
+            destination = resolve_station_code(option.destination)
+            query = PriceQuery(
+                mode="train",
+                origin_code=source,
+                destination_code=destination or option.destination.casefold(),
+                travel_date=travel_date,
+                cabin_or_class=f"unresolved|{default_class}|{self.settings.train_default_quota}",
+                passengers=requirements.travelers,
+                nights=None,
+                price_unit="one traveller one-way",
+            )
+            tried = ["redis_cache"]
+            if source is None or destination is None:
+                tried.append("live_failed:unknown_station")
+                resolved = await self._history_or_formula(
+                    query, formula=option.price, tried=tried, language=requirements.language
+                )
+                return option.model_copy(update={"price": resolved.quote}), tried, None
+            cache_key = _cache_key("train", query)
+            cached = await self._read_cache(cache_key)
+            if cached is not None:
+                result = _train_result_from_cache(cached)
+            else:
+                failure: str | None = None
+                if self.trains is None or not self.settings.railradar_configured:
+                    failure = "disabled_or_missing_key"
+                else:
+                    quota = await self.provider_quota.reserve(
+                        "railradar",
+                        trip_id,
+                        now=self.now_provider(),
+                        monthly_budget=self.settings.railradar_monthly_budget,
+                        trip_budget=self.settings.railradar_max_calls_per_trip,
+                        per_minute=self.settings.railradar_per_minute,
+                    )
+                    if quota != "ok":
+                        failure = "quota"
+                    else:
+                        tried.append("RailRadar")
+                        try:
+                            result = await self.trains.search_between(
+                                source=source,
+                                destination=destination,
+                                journey_date=travel_date,
+                            )
+                        except ProviderFailure as exc:
+                            failure = exc.code
+                        else:
+                            await self._write_cache(
+                                cache_key,
+                                _train_result_to_cache(result),
+                                ttl=self.settings.train_cache_ttl_seconds,
+                            )
+                if failure is not None:
+                    tried.append(f"live_failed:{failure}")
+                    resolved = await self._history_or_formula(
+                        query,
+                        formula=option.price,
+                        tried=tried,
+                        language=requirements.language,
+                    )
+                    warning = (
+                        message("notice.live_search_quota", requirements.language)
+                        if failure == "quota"
+                        else None
+                    )
+                    return option.model_copy(update={"price": resolved.quote}), tried, warning
+            if result.empty:
+                tried.append("live_empty:no_results")
+                unavailable = _unavailable_quote(
+                    provider="RailRadar",
+                    observed_at=result.observed_at,
+                    price_unit=query.price_unit,
+                    note=message("price.no_matching_service", requirements.language),
+                )
+                return (
+                    option.model_copy(
+                        update={
+                            "provider": "RailRadar",
+                            "travel_date": travel_date,
+                            "price": unavailable,
+                            "availability": "unavailable",
+                            "note": unavailable.note,
+                        }
+                    ),
+                    tried,
+                    None,
+                )
+            candidates = sorted(
+                result.candidates,
+                key=lambda item: (item.duration_minutes, item.distance_km or Decimal("Infinity")),
+            )[: self.settings.railradar_max_calls_per_trip]
+            selected = candidates[0]
+            note = message("price.train_calculated", requirements.language)
+            formula = option.price.model_copy(
+                update={"note": note, "observed_at": result.observed_at}
+            )
+            alternatives = [
+                SurfaceSearchAlternative(
+                    provider="RailRadar",
+                    train_number=item.train_number,
+                    train_name=item.train_name,
+                    duration_minutes=item.duration_minutes,
+                    departure_time=item.departure_at.isoformat() if item.departure_at else None,
+                    arrival_time=item.arrival_at.isoformat() if item.arrival_at else None,
+                    note=note,
+                )
+                for item in candidates
+            ]
+            return (
+                option.model_copy(
+                    update={
+                        "provider": "RailRadar schedule + distance_formula",
+                        "duration_minutes": selected.duration_minutes,
+                        "duration_minutes_min": selected.duration_minutes,
+                        "duration_minutes_max": selected.duration_minutes,
+                        "travel_date": travel_date,
+                        "departure_at": selected.departure_at,
+                        "arrival_at": selected.arrival_at,
+                        "time_source": "search_result",
+                        "train_number": selected.train_number,
+                        "train_name": selected.train_name,
+                        "travel_class": default_class,
+                        "quota_code": self.settings.train_default_quota,
+                        "price": formula,
+                        "availability": "unknown",
+                        "note": note,
+                        "service_alternatives": alternatives,
+                    }
+                ),
+                tried,
+                message("notice.train_numbers_needed", requirements.language),
+            )
+
+        rows = await asyncio.gather(
+            *(
+                enrich_one(option, travel_date)
+                for option, travel_date in zip(options, dates, strict=True)
+            )
+        )
+        return (
+            [row[0] for row in rows],
+            [item for row in rows for item in row[1]],
+            [row[2] for row in rows if row[2]],
+        )
+
+    async def _enrich_buses(
+        self,
+        *,
+        trip_id: UUID,
+        requirements: TripRequirements,
+        options: list[TransportOption],
+        persist_history: bool,
+    ) -> tuple[list[TransportOption], list[str], list[str]]:
+        if not options:
+            return [], [], []
+        dates = _price_leg_dates(requirements, len(options))
+
+        async def enrich_one(
+            option: TransportOption, travel_date: date
+        ) -> tuple[TransportOption, list[str], str | None]:
+            base_query = PriceQuery(
+                mode="bus",
+                origin_code=option.origin.casefold(),
+                destination_code=option.destination.casefold(),
+                travel_date=travel_date,
+                cabin_or_class="all_bus_types",
+                passengers=requirements.travelers,
+                nights=None,
+                price_unit="one seat one-way",
+            )
+            tried = ["redis_cache"]
+            cache_key = _cache_key("bus", base_query)
+            cached = await self._read_cache(cache_key)
+            if cached is not None:
+                result = _bus_result_from_cache(cached)
+                selected = result.candidates[0]
+                quote = _previous_quote(
+                    amount=selected.amount,
+                    provider="Apify redBus (unofficial)",
+                    observed_at=result.observed_at,
+                    price_unit=base_query.price_unit,
+                    note=message("price.bus_unofficial", requirements.language),
+                )
+                return (
+                    _bus_option(
+                        option, selected, result, quote, travel_date, requirements.language
+                    ),
+                    tried,
+                    None,
+                )
+            failure: str | None = None
+            if self.buses is None or not self.settings.apify_bus_configured:
+                failure = "disabled_or_missing_key"
+            else:
+                quota = await self.provider_quota.reserve(
+                    "apify_bus",
+                    trip_id,
+                    now=self.now_provider(),
+                    monthly_budget=self.settings.apify_monthly_run_budget,
+                    trip_budget=self.settings.bus_max_runs_per_trip,
+                )
+                if quota != "ok":
+                    failure = "quota"
+                else:
+                    tried.append("Apify redBus (unofficial)")
+                    try:
+                        result = await self.buses.search(
+                            origin=option.origin,
+                            destination=option.destination,
+                            travel_date=travel_date,
+                        )
+                    except ProviderFailure as exc:
+                        failure = exc.code
+            if failure is not None:
+                tried.append(f"live_failed:{failure}")
+                resolved = await self._history_or_formula(
+                    base_query,
+                    formula=option.price,
+                    tried=tried,
+                    language=requirements.language,
+                )
+                return (
+                    option.model_copy(update={"price": resolved.quote}),
+                    tried,
+                    (
+                        message("notice.live_search_quota", requirements.language)
+                        if failure == "quota"
+                        else None
+                    ),
+                )
+            if result.empty:
+                tried.append("live_empty:no_results")
+                unavailable = _unavailable_quote(
+                    provider="Apify redBus (unofficial)",
+                    observed_at=result.observed_at,
+                    price_unit=base_query.price_unit,
+                    note=message("price.no_matching_service", requirements.language),
+                )
+                return (
+                    option.model_copy(
+                        update={
+                            "provider": "Apify redBus (unofficial)",
+                            "travel_date": travel_date,
+                            "price": unavailable,
+                            "availability": "unavailable",
+                            "note": unavailable.note,
+                        }
+                    ),
+                    tried,
+                    None,
+                )
+            selected = result.candidates[0]
+            note = message("price.bus_unofficial", requirements.language)
+            quote = _live_quote(
+                amount=selected.amount,
+                provider="Apify redBus (unofficial)",
+                observed_at=result.observed_at,
+                price_unit=base_query.price_unit,
+                note=note,
+            )
+            history_query = replace(
+                base_query,
+                cabin_or_class=(selected.bus_type or "unknown_bus_type").casefold(),
+            )
+            if persist_history:
+                await self._store_history(history_query, quote)
+            await self._write_cache(
+                cache_key,
+                _bus_result_to_cache(result),
+                ttl=self.settings.bus_cache_ttl_seconds,
+            )
+            return (
+                _bus_option(option, selected, result, quote, travel_date, requirements.language),
+                tried,
+                message("notice.unofficial_bus_source", requirements.language),
+            )
+
+        rows = await asyncio.gather(
+            *(
+                enrich_one(option, travel_date)
+                for option, travel_date in zip(options, dates, strict=True)
+            )
+        )
+        return (
+            [row[0] for row in rows],
+            [item for row in rows for item in row[1]],
+            [row[2] for row in rows if row[2]],
+        )
+
+    async def _enrich_weather(
+        self, requirements: TripRequirements
+    ) -> tuple[list[WeatherForecast], list[str], list[str]]:
+        if not requirements.destinations or requirements.start_date is None:
+            return [], [], []
+        if not self.settings.weather_enabled:
+            return [], ["live_failed:disabled_or_missing_key"], []
+
+        async def resolve(
+            destination: str, travel_date: date
+        ) -> tuple[WeatherForecast, list[str], str | None]:
+            now = self.now_provider()
+            tried = ["redis_cache"]
+            days_ahead = (travel_date - now.date()).days
+            if days_ahead < 0 or days_ahead > 2:
+                tried.append("live_empty:no_results")
+                return (
+                    _unavailable_weather(
+                        destination,
+                        travel_date,
+                        now,
+                        requirements.language,
+                        note=message("notice.weather_too_far", requirements.language),
+                    ),
+                    tried,
+                    message("notice.weather_too_far", requirements.language),
+                )
+            key = _weather_cache_key(destination, travel_date)
+            cached = await self._read_cache(key)
+            if cached is not None:
+                return (
+                    _weather_from_cache(cached, destination, travel_date, requirements.language),
+                    tried,
+                    None,
+                )
+            failure: str | None = None
+            if self.weather is not None and self.settings.weather_configured:
+                tried.append("WeatherAPI")
+                try:
+                    result = await self.weather.weatherapi_forecast(
+                        destination=destination,
+                        travel_date=travel_date,
+                    )
+                except ProviderFailure as exc:
+                    failure = exc.code
+                else:
+                    row = _weather_row(result, destination, travel_date, requirements.language)
+                    await self._write_cache(
+                        key, _weather_to_cache(result), ttl=self.settings.weather_cache_ttl_seconds
+                    )
+                    if result.current_temperature_c is not None:
+                        await self._write_cache(
+                            _weather_current_cache_key(destination),
+                            _current_weather_to_cache(result),
+                            ttl=3600,
+                        )
+                    return row, tried, None
+            else:
+                failure = "disabled_or_missing_key"
+            if self.weather is not None and self.geocode is not None:
+                point = await self.geocode(destination)
+                if point is not None:
+                    tried.append("Open-Meteo")
+                    try:
+                        result = await self.weather.open_meteo_forecast(
+                            latitude=point.lat,
+                            longitude=point.lon,
+                            travel_date=travel_date,
+                        )
+                    except ProviderFailure as exc:
+                        failure = exc.code
+                    else:
+                        row = _weather_row(result, destination, travel_date, requirements.language)
+                        await self._write_cache(
+                            key,
+                            _weather_to_cache(result),
+                            ttl=self.settings.weather_cache_ttl_seconds,
+                        )
+                        return row, tried, None
+            if travel_date == now.date():
+                snapshot = await self._read_cache(_weather_current_cache_key(destination))
+                stale = _stale_weather_from_cache(
+                    snapshot,
+                    destination=destination,
+                    travel_date=travel_date,
+                    now=now,
+                    language=requirements.language,
+                )
+                if stale is not None:
+                    return (
+                        stale,
+                        tried,
+                        message("notice.weather_stale", requirements.language),
+                    )
+            tried.append(f"live_failed:{failure or 'provider_error'}")
+            return (
+                _unavailable_weather(destination, travel_date, now, requirements.language),
+                tried,
+                None,
+            )
+
+        rows = await asyncio.gather(
+            *(
+                resolve(destination, requirements.start_date + timedelta(days=index))
+                for index, destination in enumerate(requirements.destinations)
+            )
+        )
+        return (
+            [row[0] for row in rows],
+            [item for row in rows for item in row[1]],
+            [row[2] for row in rows if row[2]],
+        )
 
     async def _enrich_hotels(
         self,
@@ -429,6 +1043,7 @@ class PriceEngine:
         results: list[HotelOption] = list(rate_only)
         tried_all: list[str] = []
         warnings: list[str] = []
+
         async def resolve_group(
             key: tuple[str, date, date], formula_group: list[HotelOption]
         ) -> tuple[list[HotelOption], list[str], str | None]:
@@ -538,20 +1153,24 @@ class PriceEngine:
                             price_unit="one room, full stay",
                             note=message("price.no_matching_service", language),
                         )
-                        return [
-                            HotelOption(
-                                destination=destination,
-                                name=message("price.no_matching_property", language),
-                                check_in=check_in,
-                                check_out=check_out,
-                                nightly_price=unavailable.model_copy(
-                                    update={"price_unit": "one room per night"}
-                                ),
-                                total_price=unavailable,
-                                availability="unavailable",
-                                note=message("price.no_matching_service", language),
-                            )
-                        ], tried, None
+                        return (
+                            [
+                                HotelOption(
+                                    destination=destination,
+                                    name=message("price.no_matching_property", language),
+                                    check_in=check_in,
+                                    check_out=check_out,
+                                    nightly_price=unavailable.model_copy(
+                                        update={"price_unit": "one room per night"}
+                                    ),
+                                    total_price=unavailable,
+                                    availability="unavailable",
+                                    note=message("price.no_matching_service", language),
+                                )
+                            ],
+                            tried,
+                            None,
+                        )
                     live_options: list[HotelOption] = []
                     for option in provider_result.options:
                         note = message("price.hotel_listing", language)
@@ -630,9 +1249,7 @@ class PriceEngine:
         return (
             fallbacks,
             tried,
-            message("notice.live_search_quota", language)
-            if provider_failure == "quota"
-            else None,
+            message("notice.live_search_quota", language) if provider_failure == "quota" else None,
         )
 
     async def _hotel_fallbacks(
@@ -678,6 +1295,114 @@ class PriceEngine:
                 )
             )
         return output
+
+    @staticmethod
+    def _surface_comparison(
+        original: ModeComparison,
+        options: list[TransportOption],
+        *,
+        requirements: TripRequirements,
+        hotel_min: Decimal,
+        hotel_max: Decimal,
+        plan: FareEstimatePlan,
+    ) -> ModeComparison:
+        if not options or any(item.price.status == "unavailable" for item in options):
+            quote = _unavailable_quote(
+                provider="price_engine",
+                observed_at=options[0].price.observed_at
+                if options
+                else original.transport_price.observed_at,
+                price_unit="trip transport total",
+                note=message("price.no_matching_service", requirements.language),
+            )
+            return original.model_copy(
+                update={
+                    "transport_price": quote,
+                    "total_price": quote.model_copy(update={"price_unit": "trip total"}),
+                    "notes": list(dict.fromkeys([*original.notes, quote.note])),
+                    "mixed_confidence": False,
+                }
+            )
+        bounds = [_price_bounds(item.price) for item in options]
+        if any(low is None or high is None for low, high in bounds):
+            return original
+        low = (
+            sum((item[0] or Decimal("0") for item in bounds), Decimal("0")) * requirements.travelers
+        )
+        high = (
+            sum((item[1] or Decimal("0") for item in bounds), Decimal("0")) * requirements.travelers
+        )
+        live_only = all(item.price.status == "live_search_result" for item in options)
+        if len(options) == 1 and requirements.travelers == 1:
+            transport = options[0].price
+        elif live_only and low == high:
+            transport = _live_quote(
+                amount=low,
+                provider=options[0].price.provider,
+                observed_at=max(item.price.observed_at for item in options),
+                price_unit=f"{requirements.travelers} traveller trip total",
+                note=message("price.provider_transport_total", requirements.language),
+            )
+        else:
+            transport = PriceQuote(
+                amount_min=low,
+                amount_max=high,
+                price_type="estimate",
+                source="price_engine",
+                fetched_at=options[0].price.fetched_at,
+                status="formula_estimate",
+                provider="price_engine",
+                observed_at=max(item.price.observed_at for item in options),
+                price_unit=f"{requirements.travelers} traveller trip total",
+                note=message("price.per_leg_total", requirements.language),
+            )
+        total = PriceQuote(
+            amount_min=low + hotel_min + plan.food_total_min + plan.local_transport_total_min,
+            amount_max=high + hotel_max + plan.food_total_max + plan.local_transport_total_max,
+            price_type="estimate",
+            source="price_engine",
+            fetched_at=transport.fetched_at,
+            status="formula_estimate",
+            provider="price_engine",
+            observed_at=transport.observed_at,
+            price_unit="trip total",
+            note=message("price.mixed_total", requirements.language),
+        )
+        durations = [item.duration_minutes for item in options]
+        return original.model_copy(
+            update={
+                "duration_minutes_min": sum(x or 0 for x in durations)
+                if all(x is not None for x in durations)
+                else original.duration_minutes_min,
+                "duration_minutes_max": sum(x or 0 for x in durations)
+                if all(x is not None for x in durations)
+                else original.duration_minutes_max,
+                "transport_price": transport,
+                "total_price": total,
+                # Provider display times never upgrade feasibility.
+                "meets_deadline_estimate": original.meets_deadline_estimate,
+                "mixed_confidence": live_only,
+                "notes": list(
+                    dict.fromkeys([*original.notes, *(x.note for x in options if x.note)])
+                ),
+            }
+        )
+
+    def _transport_source(
+        self,
+        name: str,
+        options: list[TransportOption],
+        tried: list[str],
+    ) -> DataSource:
+        reason = _reason_from_tried(tried)
+        return DataSource(
+            name=name,
+            price_type=_source_price_type(options),
+            fetched_at=self.now_provider(),
+            status="ok" if reason == "ok" else "degraded",
+            reason=reason,
+            providers_tried=list(dict.fromkeys(tried)),
+        )
 
     async def _history_or_formula(
         self,
@@ -800,14 +1525,14 @@ class PriceEngine:
             logger.warning("Price cache write failed", extra={"cache_key_hash": key[-16:]})
 
     @staticmethod
-    def _replace_selected_flight_legs(
-        legs: list[RouteLeg], flights: list[TransportOption]
+    def _replace_selected_transport_legs(
+        legs: list[RouteLeg], options: list[TransportOption]
     ) -> list[RouteLeg]:
-        lookup = {(item.origin, item.destination): item for item in flights}
+        lookup = {(item.origin, item.destination, item.mode): item for item in options}
         output: list[RouteLeg] = []
         for leg in legs:
-            option = lookup.get((leg.origin, leg.destination))
-            if leg.mode == "flight" and option is not None:
+            option = lookup.get((leg.origin, leg.destination, leg.mode))
+            if leg.mode in {"flight", "train", "bus"} and option is not None:
                 output.append(
                     leg.model_copy(
                         update={
@@ -854,23 +1579,34 @@ class PriceEngine:
         if not bounds or any(low is None or high is None for low, high in bounds):
             return original.model_copy(
                 update={
-                    "transport_price": options[0].price if len(options) == 1 else original.transport_price,
-                    "notes": list(dict.fromkeys([*original.notes, *(x.note for x in options if x.note)])),
+                    "transport_price": options[0].price
+                    if len(options) == 1
+                    else original.transport_price,
+                    "notes": list(
+                        dict.fromkeys([*original.notes, *(x.note for x in options if x.note)])
+                    ),
                 }
             )
         low = sum((item[0] or Decimal("0") for item in bounds), Decimal("0"))
         high = sum((item[1] or Decimal("0") for item in bounds), Decimal("0"))
         low *= requirements.travelers
         high *= requirements.travelers
-        duration_min = sum(item[0] or 0 for item in durations) if all(x[0] is not None for x in durations) else None
-        duration_max = sum(item[1] or 0 for item in durations) if all(x[1] is not None for x in durations) else None
+        duration_min = (
+            sum(item[0] or 0 for item in durations)
+            if all(x[0] is not None for x in durations)
+            else None
+        )
+        duration_max = (
+            sum(item[1] or 0 for item in durations)
+            if all(x[1] is not None for x in durations)
+            else None
+        )
         live_only = all(item.price.status == "live_search_result" for item in options)
         provider_arrivals = [item.arrival_at for item in options]
         last_provider_arrival = provider_arrivals[-1] if provider_arrivals else None
         meets_deadline_estimate = (
             last_provider_arrival <= requirements.return_deadline
-            if requirements.return_deadline is not None
-            and last_provider_arrival is not None
+            if requirements.return_deadline is not None and last_provider_arrival is not None
             else None
         )
         if len(options) == 1 and requirements.travelers == 1 and live_only:
@@ -908,9 +1644,322 @@ class PriceEngine:
                 "total_price": total,
                 "mixed_confidence": live_only,
                 "meets_deadline_estimate": meets_deadline_estimate,
-                "notes": list(dict.fromkeys([*original.notes, *(x.note for x in options if x.note)])),
+                "notes": list(
+                    dict.fromkeys([*original.notes, *(x.note for x in options if x.note)])
+                ),
             }
         )
+
+
+def _price_leg_dates(requirements: TripRequirements, leg_count: int) -> list[date]:
+    dates = FareEstimator.approximate_leg_dates(requirements, leg_count)
+    if dates:
+        return dates
+    if requirements.start_date is not None:
+        return [requirements.start_date] * leg_count
+    return []
+
+
+def _train_result_to_cache(result: TrainProviderResult) -> dict[str, Any]:
+    return {
+        "observed_at": result.observed_at.isoformat(),
+        "candidates": [
+            {
+                "train_number": item.train_number,
+                "train_name": item.train_name,
+                "train_type": item.train_type,
+                "duration_minutes": item.duration_minutes,
+                "distance_km": str(item.distance_km) if item.distance_km is not None else None,
+                "departure_at": item.departure_at.isoformat() if item.departure_at else None,
+                "arrival_at": item.arrival_at.isoformat() if item.arrival_at else None,
+            }
+            for item in result.candidates
+        ],
+    }
+
+
+def _train_result_from_cache(value: dict[str, Any]) -> TrainProviderResult:
+    return TrainProviderResult(
+        observed_at=datetime.fromisoformat(str(value["observed_at"])),
+        candidates=tuple(
+            TrainCandidate(
+                train_number=str(item["train_number"]),
+                train_name=str(item["train_name"]),
+                train_type=item.get("train_type"),
+                duration_minutes=int(item["duration_minutes"]),
+                distance_km=Decimal(str(item["distance_km"]))
+                if item.get("distance_km") is not None
+                else None,
+                departure_at=_optional_datetime(item.get("departure_at")),
+                arrival_at=_optional_datetime(item.get("arrival_at")),
+            )
+            for item in value.get("candidates", [])
+        ),
+    )
+
+
+def _bus_result_to_cache(result: BusProviderResult) -> dict[str, Any]:
+    return {
+        "observed_at": result.observed_at.isoformat(),
+        "candidates": [
+            {
+                "amount": str(item.amount),
+                "operator": item.operator,
+                "service_name": item.service_name,
+                "bus_type": item.bus_type,
+                "duration_minutes": item.duration_minutes,
+                "departure_time": item.departure_time,
+                "arrival_time": item.arrival_time,
+                "seat_status": item.seat_status,
+                "seat_count": item.seat_count,
+            }
+            for item in result.candidates
+        ],
+    }
+
+
+def _bus_result_from_cache(value: dict[str, Any]) -> BusProviderResult:
+    return BusProviderResult(
+        observed_at=datetime.fromisoformat(str(value["observed_at"])),
+        candidates=tuple(
+            BusCandidate(
+                amount=Decimal(str(item["amount"])),
+                operator=item.get("operator"),
+                service_name=item.get("service_name"),
+                bus_type=item.get("bus_type"),
+                duration_minutes=item.get("duration_minutes"),
+                departure_time=item.get("departure_time"),
+                arrival_time=item.get("arrival_time"),
+                seat_status=item.get("seat_status"),
+                seat_count=item.get("seat_count"),
+            )
+            for item in value.get("candidates", [])
+        ),
+    )
+
+
+def _bus_option(
+    formula: TransportOption,
+    selected: BusCandidate,
+    result: BusProviderResult,
+    quote: PriceQuote,
+    travel_date: date,
+    language: Language,
+) -> TransportOption:
+    departure = _service_datetime(selected.departure_time, travel_date)
+    arrival = _service_datetime(selected.arrival_time, travel_date)
+    if departure is not None and arrival is not None and arrival < departure:
+        arrival += timedelta(days=1)
+    alternatives = [
+        SurfaceSearchAlternative(
+            provider="Apify redBus (unofficial)",
+            amount=item.amount,
+            operator=item.operator,
+            service_name=item.service_name,
+            service_type=item.bus_type,
+            duration_minutes=item.duration_minutes,
+            departure_time=item.departure_time,
+            arrival_time=item.arrival_time,
+            seat_status=item.seat_status,
+            seat_count=item.seat_count,
+            note=message("price.bus_unofficial", language),
+        )
+        for item in result.candidates[:4]
+    ]
+    return formula.model_copy(
+        update={
+            "provider": "Apify redBus (unofficial)",
+            "duration_minutes": selected.duration_minutes,
+            "duration_minutes_min": selected.duration_minutes,
+            "duration_minutes_max": selected.duration_minutes,
+            "travel_date": travel_date,
+            "departure_at": departure,
+            "arrival_at": arrival,
+            "time_source": "search_result"
+            if departure is not None or arrival is not None
+            else None,
+            "operator": selected.operator,
+            "service_name": selected.service_name,
+            "service_type": selected.bus_type,
+            "seat_status": selected.seat_status,
+            "seat_count": selected.seat_count,
+            "price": quote,
+            "availability": "listed_in_search"
+            if quote.status == "live_search_result"
+            else "unknown",
+            "note": quote.note,
+            "service_alternatives": alternatives,
+        }
+    )
+
+
+def _service_datetime(value: str | None, travel_date: date) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=INDIA_TIME_ZONE)
+        return parsed
+    except ValueError:
+        try:
+            clock = datetime.strptime(value, "%H:%M").time()
+        except ValueError:
+            return None
+        return datetime.combine(travel_date, clock, tzinfo=INDIA_TIME_ZONE)
+
+
+def _weather_to_cache(result: WeatherProviderResult) -> dict[str, Any]:
+    return {
+        "source": result.source,
+        "observed_at": result.observed_at.isoformat(),
+        "condition_key": result.condition_key,
+        "temperature_min_c": str(result.temperature_min_c),
+        "temperature_max_c": str(result.temperature_max_c),
+        "rain_chance_percent": result.rain_chance_percent,
+        "precipitation_mm": str(result.precipitation_mm)
+        if result.precipitation_mm is not None
+        else None,
+        "attribution": result.attribution,
+    }
+
+
+def _weather_from_cache(
+    value: dict[str, Any], destination: str, travel_date: date, language: Language
+) -> WeatherForecast:
+    return _weather_row(
+        WeatherProviderResult(
+            source=str(value["source"]),
+            observed_at=datetime.fromisoformat(str(value["observed_at"])),
+            condition_key=str(value["condition_key"]),
+            temperature_min_c=Decimal(str(value["temperature_min_c"])),
+            temperature_max_c=Decimal(str(value["temperature_max_c"])),
+            rain_chance_percent=value.get("rain_chance_percent"),
+            precipitation_mm=Decimal(str(value["precipitation_mm"]))
+            if value.get("precipitation_mm") is not None
+            else None,
+            attribution=value.get("attribution"),
+        ),
+        destination,
+        travel_date,
+        language,
+    )
+
+
+def _weather_row(
+    result: WeatherProviderResult,
+    destination: str,
+    travel_date: date,
+    language: Language,
+) -> WeatherForecast:
+    condition = message(f"weather.condition.{result.condition_key}", language)
+    return WeatherForecast(
+        destination=destination,
+        date=travel_date,
+        summary=message(
+            "weather.summary",
+            language,
+            condition=condition,
+            minimum=f"{result.temperature_min_c:f}",
+            maximum=f"{result.temperature_max_c:f}",
+        ),
+        temperature_min_c=result.temperature_min_c,
+        temperature_max_c=result.temperature_max_c,
+        rain_chance_percent=result.rain_chance_percent,
+        precipitation_mm=result.precipitation_mm,
+        source=result.source,
+        observed_at=result.observed_at,
+        status="live_search_result",
+        note=result.attribution,
+    )
+
+
+def _unavailable_weather(
+    destination: str,
+    travel_date: date,
+    observed_at: datetime,
+    language: Language,
+    *,
+    note: str | None = None,
+) -> WeatherForecast:
+    return WeatherForecast(
+        destination=destination,
+        date=travel_date,
+        summary=message("weather.unavailable", language),
+        source="weather",
+        observed_at=observed_at,
+        status="unavailable",
+        note=note,
+    )
+
+
+def _weather_cache_key(destination: str, travel_date: date) -> str:
+    digest = hashlib.sha256(
+        f"{destination.casefold()}|{travel_date.isoformat()}".encode()
+    ).hexdigest()
+    return f"weather:forecast:v1:{digest}"
+
+
+def _weather_current_cache_key(destination: str) -> str:
+    digest = hashlib.sha256(destination.casefold().encode()).hexdigest()
+    return f"weather:current:v1:{digest}"
+
+
+def _current_weather_to_cache(result: WeatherProviderResult) -> dict[str, Any]:
+    return {
+        "source": result.source,
+        "observed_at": result.observed_at.isoformat(),
+        "condition_key": result.current_condition_key or result.condition_key,
+        "temperature_c": str(result.current_temperature_c),
+        "precipitation_mm": (
+            str(result.current_precipitation_mm)
+            if result.current_precipitation_mm is not None
+            else None
+        ),
+    }
+
+
+def _stale_weather_from_cache(
+    value: dict[str, Any] | None,
+    *,
+    destination: str,
+    travel_date: date,
+    now: datetime,
+    language: Language,
+) -> WeatherForecast | None:
+    if value is None:
+        return None
+    observed_at = datetime.fromisoformat(str(value["observed_at"]))
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=UTC)
+    age = now.astimezone(UTC) - observed_at.astimezone(UTC)
+    if age < timedelta(0) or age > timedelta(minutes=60):
+        return None
+    temperature = Decimal(str(value["temperature_c"]))
+    condition_key = str(value.get("condition_key") or "variable")
+    condition = message(f"weather.condition.{condition_key}", language)
+    return WeatherForecast(
+        destination=destination,
+        date=travel_date,
+        summary=message(
+            "weather.summary",
+            language,
+            condition=condition,
+            minimum=f"{temperature:f}",
+            maximum=f"{temperature:f}",
+        ),
+        temperature_min_c=temperature,
+        temperature_max_c=temperature,
+        precipitation_mm=(
+            Decimal(str(value["precipitation_mm"]))
+            if value.get("precipitation_mm") is not None
+            else None
+        ),
+        source=str(value.get("source") or "WeatherAPI"),
+        observed_at=observed_at,
+        status="stale_snapshot",
+        note=message("notice.weather_stale", language),
+    )
 
 
 def _cache_key(kind: str, query: PriceQuery) -> str:
@@ -949,10 +1998,17 @@ def _failure_reason(code: str | None) -> DataSourceReason:
         return "timeout"
     if normalized == "circuit_open":
         return "circuit_open"
+    if normalized == "auth_failed":
+        return "auth_failed"
+    if normalized == "no_results":
+        return "no_results"
     return "provider_error"
 
 
 def _reason_from_tried(tried: list[str]) -> DataSourceReason:
+    empty = [item.partition(":")[2] for item in tried if item.startswith("live_empty:")]
+    if empty:
+        return _failure_reason(empty[-1])
     failures = [item.partition(":")[2] for item in tried if item.startswith("live_failed:")]
     return _failure_reason(failures[-1]) if failures else "ok"
 
@@ -1057,9 +2113,7 @@ def _nightly_from_total(total: PriceQuote, *, nights: int) -> PriceQuote:
     )
 
 
-def _hotel_bounds(
-    hotels: list[HotelOption], plan: FareEstimatePlan
-) -> tuple[Decimal, Decimal]:
+def _hotel_bounds(hotels: list[HotelOption], plan: FareEstimatePlan) -> tuple[Decimal, Decimal]:
     bounds = [_price_bounds(item.total_price) for item in hotels]
     known = [(low, high) for low, high in bounds if low is not None and high is not None]
     if not known:
@@ -1067,7 +2121,9 @@ def _hotel_bounds(
     return min(item[0] for item in known), max(item[1] for item in known)
 
 
-def _source_price_type(options: list[TransportOption]) -> Literal["live_quote", "estimate", "unknown"]:
+def _source_price_type(
+    options: list[TransportOption],
+) -> Literal["live_quote", "estimate", "unknown"]:
     return (
         "live_quote"
         if any(item.price.price_type == "live_quote" for item in options)
@@ -1077,7 +2133,9 @@ def _source_price_type(options: list[TransportOption]) -> Literal["live_quote", 
     )
 
 
-def _hotel_source_price_type(options: list[HotelOption]) -> Literal["live_quote", "estimate", "unknown"]:
+def _hotel_source_price_type(
+    options: list[HotelOption],
+) -> Literal["live_quote", "estimate", "unknown"]:
     return (
         "live_quote"
         if any(item.total_price.price_type == "live_quote" for item in options)

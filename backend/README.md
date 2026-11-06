@@ -269,6 +269,54 @@ Price history stores no prompt, user ID, conversation ID, or trip ID. Provider t
 caching and storing search results must be checked and approved by the owner before live
 use. Set `PRICE_HISTORY_ENABLED=false` to disable storing new provider results.
 
+### Train, bus, and weather providers
+
+- RailRadar is opt-in and uses the verified trains-between-stations schedule endpoint.
+  Its current public endpoint reference does not expose a verifiable fare response
+  contract, so this code does **not** guess a fare call. RailRadar times are display-only;
+  train prices remain labelled formula/history estimates and never imply seat availability.
+- `app/data/city_stations.json` maps reviewed city aliases to station codes. Unknown cities
+  do not trigger a provider call. `app/data/popular_trains.json` intentionally starts as
+  `[]`; an owner may add reviewed train records in a future task, but train numbers must
+  never be invented from memory.
+- Qrail is not called even when `QRAIL_ENABLED=true`: its current public authenticated REST
+  endpoint and response contract could not be verified. The startup warning makes this
+  explicit.
+- The Apify actor `maximedupre~redbus` is an **unofficial scraped-listing source**. Every
+  result keeps that warning, price is per seat, returned seat information is copied only
+  when present, and a listing is never a confirmed booking. Each cache miss may run a paid
+  actor, so both monthly and per-trip Redis counters apply.
+- WeatherAPI supplies only dates in the configured free-plan three-day window. A farther
+  date is `unavailable`; today's weather is never substituted as a future forecast.
+  Open-Meteo is used only after WeatherAPI failure and only after coordinates resolve from
+  the existing geocoder/cache. Open-Meteo output includes CC BY 4.0 attribution. A
+  `stale_snapshot` can represent current conditions only when its age is at most 60 minutes.
+  The public Open-Meteo free endpoint is for non-commercial use; production/commercial use
+  needs owner review and the appropriate service plan.
+- Train, bus, weather, flight, and hotel work is launched concurrently. Provider schedule
+  times remain display data and cannot by themselves change feasibility to `true`.
+
+| Key | Default | Purpose |
+|---|---:|---|
+| `RAIL_RADAR_API_KEY` | empty | Owner-supplied RailRadar secret; sent as a Bearer header. |
+| `RAILRADAR_ENABLED` | `false` | Enables verified RailRadar schedule discovery. |
+| `RAILRADAR_MONTHLY_BUDGET` | `100` | Local monthly request guard. |
+| `RAILRADAR_PER_MINUTE` | `10` | Local per-minute request guard. |
+| `RAILRADAR_MAX_CALLS_PER_TRIP` | `3` | Per-trip RailRadar call cap after cache lookup. |
+| `TRAIN_CACHE_TTL_SECONDS` | `1800` | Exact train-query cache TTL. |
+| `TRAIN_DEFAULT_CLASSES` | `SL,3A,2A` | Ordered configured class codes; no availability claim. |
+| `TRAIN_DEFAULT_QUOTA` | `GN` | Configured quota context for comparable history. |
+| `QRAIL_API_KEY` | empty | Reserved owner key; unused until docs are verifiable. |
+| `QRAIL_ENABLED` | `false` | Safe-disabled; currently emits a warning and makes no call. |
+| `APIFY_API_KEY` | empty | Owner-supplied Apify token; sent as a Bearer header. |
+| `BUS_PROVIDER_ENABLED` | `false` | Enables the unofficial redBus actor source. |
+| `APIFY_MONTHLY_RUN_BUDGET` | `50` | Local monthly paid-run guard. |
+| `BUS_MAX_RUNS_PER_TRIP` | `1` | Per-trip actor-run cap after cache lookup. |
+| `BUS_CACHE_TTL_SECONDS` | `900` | Exact bus-query cache TTL. |
+| `WEATHER_API_KEY` | empty | Owner-supplied WeatherAPI key. |
+| `WEATHER_ENABLED` | `false` | Enables WeatherAPI with Open-Meteo fallback. |
+| `WEATHER_CACHE_TTL_SECONDS` | `3600` | Exact destination/date forecast cache TTL. |
+
 ## Known limitations
 
 - Hotel results are labelled stubs unless an approved provider is configured.

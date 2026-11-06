@@ -78,9 +78,7 @@ class TripRequirements(StrictSchema):
         payload = dict(value)
         if "trip_type" not in payload:
             return_to_origin = payload.get("return_to_origin")
-            payload["trip_type"] = (
-                "round_trip" if return_to_origin is True else "one_way"
-            )
+            payload["trip_type"] = "round_trip" if return_to_origin is True else "one_way"
             payload["trip_type_reason"] = (
                 "explicit_return"
                 if return_to_origin is True
@@ -151,6 +149,20 @@ class ModeComparison(StrictSchema):
         return self
 
 
+class WeatherForecast(StrictSchema):
+    destination: str = Field(min_length=1, max_length=200)
+    date: date
+    summary: str = Field(min_length=1, max_length=300)
+    temperature_min_c: Decimal | None = None
+    temperature_max_c: Decimal | None = None
+    rain_chance_percent: int | None = Field(default=None, ge=0, le=100)
+    precipitation_mm: Decimal | None = Field(default=None, ge=0)
+    source: str = Field(min_length=1, max_length=100)
+    observed_at: datetime
+    status: Literal["live_search_result", "unavailable", "stale_snapshot"]
+    note: str | None = Field(default=None, min_length=1, max_length=300)
+
+
 class TripResponse(StrictSchema):
     trip_id: UUID
     status: TripStatus = Field(
@@ -178,6 +190,7 @@ class TripResponse(StrictSchema):
     destination_tips: list[DestinationTip] = Field(default_factory=list)
     booking_links: list[BookingLink] = Field(default_factory=list)
     mode_comparison: list[ModeComparison] = Field(default_factory=list)
+    weather: list[WeatherForecast] = Field(default_factory=list)
 
     @model_validator(mode="before")
     @classmethod
@@ -198,4 +211,5 @@ class TripResponse(StrictSchema):
             payload.setdefault("trip_type_reason", normalized.trip_type_reason)
             payload.setdefault("language", normalized.language)
         payload.setdefault("notices", [])
+        payload.setdefault("weather", [])
         return payload

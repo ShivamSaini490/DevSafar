@@ -38,6 +38,10 @@ NoticeCode = Literal[
     "budget_exceeded",
     "infeasible",
     "requested_mode_unavailable",
+    "train_numbers_needed",
+    "weather_too_far",
+    "weather_stale",
+    "unofficial_bus_source",
     "other_travel_option",
 ]
 
@@ -141,7 +145,10 @@ MESSAGES: dict[str, dict[Language, str]] = {
     "followup.destination": {"en": "Tell me your destination", "hinglish": "Destination batayein"},
     "followup.dates": {"en": "Tell me your exact dates", "hinglish": "Exact dates batayein"},
     "followup.budget": {"en": "Add a budget", "hinglish": "Budget add karein"},
-    "followup.mode": {"en": "Prefer Train or Flight?", "hinglish": "Train ya Flight prefer karenge?"},
+    "followup.mode": {
+        "en": "Prefer Train or Flight?",
+        "hinglish": "Train ya Flight prefer karenge?",
+    },
     "followup.round_trip": {
         "en": "Tell me your return date for a round trip",
         "hinglish": "Round trip chahiye to return date batao",
@@ -229,6 +236,22 @@ MESSAGES: dict[str, dict[Language, str]] = {
     "notice.requested_mode_unavailable": {
         "en": "The requested {mode} option is not estimable, so another estimable mode is recommended.",
         "hinglish": "Requested {mode} option estimate nahi ho pa raha, isliye doosra estimable mode recommend kiya hai.",
+    },
+    "notice.train_numbers_needed": {
+        "en": "A verified train fare endpoint is unavailable; train prices remain formula estimates.",
+        "hinglish": "Verified train fare endpoint available nahi hai; train prices formula estimates hi hain.",
+    },
+    "notice.weather_too_far": {
+        "en": "Forecast not available that far ahead.",
+        "hinglish": "Itni door ki date ka forecast available nahi hai.",
+    },
+    "notice.weather_stale": {
+        "en": "Showing a recent current-conditions snapshot, not a forecast.",
+        "hinglish": "Recent current-conditions snapshot dikha raha hoon, forecast nahi.",
+    },
+    "notice.unofficial_bus_source": {
+        "en": "Bus results use an unofficial scraped listing; verify with the operator.",
+        "hinglish": "Bus results unofficial scraped listing se hain; operator ke saath verify karein.",
     },
     "recommendation.no_estimable_mode": {
         "en": "No mode has enough distance data for a recommendation.",
@@ -342,6 +365,28 @@ MESSAGES: dict[str, dict[Language, str]] = {
         "en": "Listed hotel search range; not a confirmed booking",
         "hinglish": "Listed hotel search range; confirmed booking nahi hai",
     },
+    "price.train_calculated": {
+        "en": "Calculated formula fare; availability not checked",
+        "hinglish": "Calculated formula fare; availability check nahi hui",
+    },
+    "price.bus_unofficial": {
+        "en": "Unofficial source (scraped listing); search result, not a confirmed booking",
+        "hinglish": "Unofficial source (scraped listing); confirmed booking nahi hai",
+    },
+    "weather.summary": {
+        "en": "{condition}; {minimum}–{maximum}°C",
+        "hinglish": "{condition}; {minimum}–{maximum}°C",
+    },
+    "weather.unavailable": {
+        "en": "Weather forecast unavailable",
+        "hinglish": "Weather forecast available nahi hai",
+    },
+    "weather.condition.clear": {"en": "Clear", "hinglish": "Clear"},
+    "weather.condition.cloudy": {"en": "Cloudy", "hinglish": "Cloudy"},
+    "weather.condition.rain": {"en": "Rain likely", "hinglish": "Rain likely"},
+    "weather.condition.snow": {"en": "Snow likely", "hinglish": "Snow likely"},
+    "weather.condition.storm": {"en": "Storm possible", "hinglish": "Storm possible"},
+    "weather.condition.variable": {"en": "Variable conditions", "hinglish": "Variable conditions"},
     "booking.opening_provider": {
         "en": "Opening a provider page is not a confirmed booking.",
         "hinglish": "Provider page kholna confirmed booking nahi hai.",
@@ -374,13 +419,42 @@ MESSAGES: dict[str, dict[Language, str]] = {
         "en": "Search hotels on Booking.com main search page",
         "hinglish": "Booking.com main search page par hotels search karein",
     },
-    "data_source.reason.ok": {"en": "Source completed normally.", "hinglish": "Source normal tarah se complete hua."},
-    "data_source.reason.not_enabled": {"en": "Source is not enabled.", "hinglish": "Source enabled nahi hai."},
-    "data_source.reason.quota_exhausted": {"en": "Source quota is exhausted.", "hinglish": "Source quota exhaust ho gaya hai."},
-    "data_source.reason.timeout": {"en": "Source timed out.", "hinglish": "Source timeout ho gaya."},
-    "data_source.reason.provider_error": {"en": "Source provider returned an error.", "hinglish": "Source provider ne error return kiya."},
-    "data_source.reason.no_document_for_destination": {"en": "No destination document was found.", "hinglish": "Destination ke liye document nahi mila."},
-    "data_source.reason.circuit_open": {"en": "Source circuit is temporarily open.", "hinglish": "Source circuit temporarily open hai."},
+    "data_source.reason.ok": {
+        "en": "Source completed normally.",
+        "hinglish": "Source normal tarah se complete hua.",
+    },
+    "data_source.reason.not_enabled": {
+        "en": "Source is not enabled.",
+        "hinglish": "Source enabled nahi hai.",
+    },
+    "data_source.reason.quota_exhausted": {
+        "en": "Source quota is exhausted.",
+        "hinglish": "Source quota exhaust ho gaya hai.",
+    },
+    "data_source.reason.timeout": {
+        "en": "Source timed out.",
+        "hinglish": "Source timeout ho gaya.",
+    },
+    "data_source.reason.provider_error": {
+        "en": "Source provider returned an error.",
+        "hinglish": "Source provider ne error return kiya.",
+    },
+    "data_source.reason.auth_failed": {
+        "en": "Source authentication failed.",
+        "hinglish": "Source authentication fail hui.",
+    },
+    "data_source.reason.no_results": {
+        "en": "Source returned no matching results.",
+        "hinglish": "Source se matching results nahi mile.",
+    },
+    "data_source.reason.no_document_for_destination": {
+        "en": "No destination document was found.",
+        "hinglish": "Destination ke liye document nahi mila.",
+    },
+    "data_source.reason.circuit_open": {
+        "en": "Source circuit is temporarily open.",
+        "hinglish": "Source circuit temporarily open hai.",
+    },
     "failure.planning_timeout": {
         "en": "Trip planning timed out. Please try again.",
         "hinglish": "Trip planning timeout ho gaya. Please dobara try karein.",
@@ -432,14 +506,39 @@ NOTICE_DEFINITIONS: dict[NoticeCode, tuple[NoticeSeverity, str]] = {
     "budget_exceeded": ("blocking", "notice.budget_exceeded"),
     "infeasible": ("blocking", "notice.infeasible"),
     "requested_mode_unavailable": ("info", "notice.requested_mode_unavailable"),
+    "train_numbers_needed": ("info", "notice.train_numbers_needed"),
+    "weather_too_far": ("info", "notice.weather_too_far"),
+    "weather_stale": ("info", "notice.weather_stale"),
+    "unofficial_bus_source": ("info", "notice.unofficial_bus_source"),
     "other_travel_option": ("alternative", "alternative.travel"),
 }
 
 _HINGLISH_MARKERS = frozenset(
     {
-        "hai", "hain", "jana", "jaana", "mujhe", "se", "ko", "wapas",
-        "chahiye", "kitna", "kab", "aur", "nahi", "sasta", "jaldi", "karo",
-        "kam", "liye", "din", "raat", "baje", "laut", "aana", "sirf",
+        "hai",
+        "hain",
+        "jana",
+        "jaana",
+        "mujhe",
+        "se",
+        "ko",
+        "wapas",
+        "chahiye",
+        "kitna",
+        "kab",
+        "aur",
+        "nahi",
+        "sasta",
+        "jaldi",
+        "karo",
+        "kam",
+        "liye",
+        "din",
+        "raat",
+        "baje",
+        "laut",
+        "aana",
+        "sirf",
     }
 )
 _AMBIGUOUS_SHORT = re.compile(r"^\s*(?:ok|okay|yes|no|haan|nahi|hmm|theek|\d+)\s*[.!]?\s*$", re.I)
@@ -453,9 +552,7 @@ def message(key: str, language: Language, **params: object) -> str:
 
 def placeholders(template: str) -> set[str]:
     return {
-        field_name
-        for _, field_name, _, _ in Formatter().parse(template)
-        if field_name is not None
+        field_name for _, field_name, _, _ in Formatter().parse(template) if field_name is not None
     }
 
 

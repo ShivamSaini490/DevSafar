@@ -91,6 +91,7 @@ async def test_example_prompt_maps_to_canonical_typed_response(
         "booking_links",
         "destination_tips",
         "mode_comparison",
+        "weather",
     }
 
 

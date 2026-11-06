@@ -88,14 +88,62 @@ class SafeProviderHttpClient:
         params: dict[str, str | int],
         response_model: type[ResponseModel],
         secret_values: tuple[str, ...] = (),
+        headers: dict[str, str] | None = None,
+    ) -> ResponseModel:
+        return await self.request_json(
+            method="GET",
+            provider=provider,
+            url=url,
+            params=params,
+            headers=headers,
+            response_model=response_model,
+            secret_values=secret_values,
+        )
+
+    async def post_json(
+        self,
+        *,
+        provider: str,
+        url: str,
+        params: dict[str, str | int],
+        json_body: dict[str, Any],
+        response_model: type[ResponseModel],
+        secret_values: tuple[str, ...] = (),
+        headers: dict[str, str] | None = None,
+    ) -> ResponseModel:
+        return await self.request_json(
+            method="POST",
+            provider=provider,
+            url=url,
+            params=params,
+            headers=headers,
+            json_body=json_body,
+            response_model=response_model,
+            secret_values=secret_values,
+        )
+
+    async def request_json(
+        self,
+        *,
+        method: Literal["GET", "POST"],
+        provider: str,
+        url: str,
+        params: dict[str, str | int],
+        response_model: type[ResponseModel],
+        secret_values: tuple[str, ...] = (),
+        headers: dict[str, str] | None = None,
+        json_body: dict[str, Any] | None = None,
     ) -> ResponseModel:
         if self.circuit_breaker.is_open(provider, now=self.now_provider()):
             raise ProviderFailure("circuit_open", f"{provider} auth circuit is open")
         for attempt in range(self.max_retries + 1):
             try:
-                response = await self.client.get(
+                response = await self.client.request(
+                    method,
                     url,
                     params=params,
+                    headers=headers,
+                    json=json_body,
                     timeout=self.timeout_seconds,
                 )
             except httpx.TimeoutException:
@@ -383,9 +431,7 @@ def provider_sources(
     tavily_reason: DataSourceReason = getattr(
         bundle.places, "degradation_reason", "provider_error" if tavily_degraded else "ok"
     )
-    sources: tuple[
-        tuple[str, PriceType, Literal["ok", "degraded"], DataSourceReason], ...
-    ] = (
+    sources: tuple[tuple[str, PriceType, Literal["ok", "degraded"], DataSourceReason], ...] = (
         (
             bundle.maps_source_name,
             maps_price_type,

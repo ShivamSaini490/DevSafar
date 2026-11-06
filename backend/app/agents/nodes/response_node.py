@@ -55,11 +55,7 @@ def build_response_node(settings: Settings) -> Any:
 
         data_sources = [
             source.model_copy(
-                update={
-                    "reason_text": message(
-                        f"data_source.reason.{source.reason}", language
-                    )
-                }
+                update={"reason_text": message(f"data_source.reason.{source.reason}", language)}
             )
             for source in state["provider_sources"]
         ]
@@ -90,6 +86,7 @@ def build_response_node(settings: Settings) -> Any:
                 state["hotels"],
             ),
             mode_comparison=state["mode_comparison"],
+            weather=state["weather"],
         )
         return {
             "status": response.status,

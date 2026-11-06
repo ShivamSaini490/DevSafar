@@ -16,6 +16,7 @@ from app.schemas.trip import (
     TripRequirements,
     TripResponse,
     TripStatus,
+    WeatherForecast,
 )
 
 
@@ -44,5 +45,6 @@ class TravelState(TypedDict):
     retry_count: int
     status: TripStatus
     provider_sources: list[DataSource]
+    weather: list[WeatherForecast]
     fetched_at: datetime | None
     final_response: TripResponse | None

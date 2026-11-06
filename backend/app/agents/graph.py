@@ -200,6 +200,7 @@ class LangGraphTripPlanner:
             "retry_count": 0,
             "status": "completed",
             "provider_sources": [],
+            "weather": [],
             "fetched_at": fetched_at,
             "final_response": None,
         }

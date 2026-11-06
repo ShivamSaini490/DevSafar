@@ -20,11 +20,14 @@ from app.core.exceptions import handle_unexpected_exception, register_exception_
 from app.core.logging import bind_request_id, configure_logging, reset_request_id
 from app.core.rate_limiter import RedisExternalCallBudget
 from app.db.session import create_db_engine, create_redis_client, create_session_factory
+from app.integrations.apify_bus import ApifyBusProvider
 from app.integrations.base import ProviderBundle, SafeProviderHttpClient
 from app.integrations.maps_provider import OsmMapsProvider
+from app.integrations.railradar_trains import RailRadarTrainsProvider
 from app.integrations.serpapi_flights import SerpApiFlightsProvider
 from app.integrations.serpapi_hotels import SerpApiHotelsProvider
 from app.integrations.tavily_provider import TavilyAttractionsProvider
+from app.integrations.weather import WeatherProvider
 from app.rag.embeddings import FastEmbedService
 from app.rag.retriever import RAGRetriever
 from app.rag.vector_store import QdrantVectorStore
@@ -154,6 +157,9 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
                 settings.maps_provider == "osm"
                 or settings.tavily_configured
                 or settings.serpapi_configured
+                or settings.railradar_configured
+                or settings.apify_bus_configured
+                or settings.weather_enabled
             ):
                 provider_http_client = httpx.AsyncClient()
             safe_provider_http: SafeProviderHttpClient | None = None
@@ -165,6 +171,44 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
                     max_retries=settings.serpapi_max_retries,
                     max_retry_wait_seconds=settings.serpapi_max_retry_wait_seconds,
                     auth_circuit_minutes=settings.serpapi_auth_circuit_minutes,
+                )
+            railradar_http: SafeProviderHttpClient | None = None
+            if settings.railradar_configured:
+                assert provider_http_client is not None
+                railradar_http = SafeProviderHttpClient(
+                    provider_http_client,
+                    timeout_seconds=settings.railradar_timeout_seconds,
+                    max_retries=2,
+                    max_retry_wait_seconds=5,
+                    auth_circuit_minutes=10,
+                )
+            apify_http: SafeProviderHttpClient | None = None
+            if settings.apify_bus_configured:
+                assert provider_http_client is not None
+                apify_http = SafeProviderHttpClient(
+                    provider_http_client,
+                    timeout_seconds=settings.bus_provider_timeout_seconds,
+                    max_retries=2,
+                    max_retry_wait_seconds=5,
+                    auth_circuit_minutes=10,
+                )
+            weather_http: SafeProviderHttpClient | None = None
+            weather_provider: WeatherProvider | None = None
+            weather_geocoder: OsmMapsProvider | None = None
+            if settings.weather_enabled:
+                assert provider_http_client is not None
+                weather_http = SafeProviderHttpClient(
+                    provider_http_client,
+                    timeout_seconds=settings.weather_timeout_seconds,
+                    max_retries=2,
+                    max_retry_wait_seconds=5,
+                    auth_circuit_minutes=10,
+                )
+                weather_provider = WeatherProvider(settings, weather_http, weather_http)
+                weather_geocoder = OsmMapsProvider(
+                    settings,
+                    redis,
+                    client=provider_http_client,
                 )
             price_engine = PriceEngine(
                 settings,
@@ -180,6 +224,14 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
                     if safe_provider_http is not None
                     else None
                 ),
+                trains=(
+                    RailRadarTrainsProvider(settings, railradar_http)
+                    if railradar_http is not None
+                    else None
+                ),
+                buses=(ApifyBusProvider(settings, apify_http) if apify_http is not None else None),
+                weather=weather_provider,
+                geocode=weather_geocoder.geocode if weather_geocoder is not None else None,
             )
             if settings.tavily_configured:
                 attraction_extractor = GroqAttractionExtractor(
@@ -295,6 +347,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         logger.warning(tavily_warning)
     for serpapi_warning in app_settings.serpapi_configuration_warnings():
         logger.warning(serpapi_warning)
+    for provider_warning in app_settings.part2_provider_configuration_warnings():
+        logger.warning(provider_warning)
     for rag_warning in app_settings.rag_configuration_warnings():
         logger.warning(rag_warning)
 

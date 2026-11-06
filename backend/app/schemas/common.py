@@ -1,4 +1,3 @@
-
 from datetime import date as Date
 from datetime import datetime
 from decimal import Decimal
@@ -23,6 +22,8 @@ DataSourceReason = Literal[
     "quota_exhausted",
     "timeout",
     "provider_error",
+    "auth_failed",
+    "no_results",
     "no_document_for_destination",
     "circuit_open",
 ]
@@ -66,7 +67,8 @@ class PriceQuote(StrictSchema):
             elif price_type == "estimate":
                 status = (
                     "formula_estimate"
-                    if source in {
+                    if source
+                    in {
                         "configured_rule",
                         "distance_formula",
                         "fuel_formula",
@@ -94,9 +96,7 @@ class PriceQuote(StrictSchema):
             if not note:
                 payload["note"] = message("price.search_result", "en")
             elif not any(item in str(note).casefold() for item in disclaimers):
-                payload["note"] = (
-                    f"{note}; {message('price.search_result', 'en')}"
-                )
+                payload["note"] = f"{note}; {message('price.search_result', 'en')}"
         return payload
 
     @model_validator(mode="after")

@@ -1,4 +1,5 @@
 import os
+import re
 import secrets
 from decimal import Decimal
 from functools import lru_cache
@@ -91,6 +92,35 @@ class Settings(BaseSettings):
     serpapi_max_searches_per_trip: int = Field(default=3, ge=0, le=20)
     flight_cache_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
     hotel_cache_ttl_seconds: int = Field(default=1800, ge=60, le=86_400)
+    rail_radar_api_key: SecretStr | None = None
+    railradar_enabled: bool = False
+    railradar_base_url: str = "https://api.railradar.in"
+    railradar_allowed_hosts: str = "api.railradar.in"
+    railradar_monthly_budget: int = Field(default=100, ge=0)
+    railradar_per_minute: int = Field(default=10, ge=0, le=10_000)
+    railradar_max_calls_per_trip: int = Field(default=3, ge=0, le=20)
+    railradar_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    train_cache_ttl_seconds: int = Field(default=1800, ge=60, le=86_400)
+    train_default_classes: str = "SL,3A,2A"
+    train_default_quota: str = Field(default="GN", pattern=r"^[A-Z0-9]{1,4}$")
+    qrail_api_key: SecretStr | None = None
+    qrail_enabled: bool = False
+    apify_api_key: SecretStr | None = None
+    bus_provider_enabled: bool = False
+    apify_base_url: str = "https://api.apify.com"
+    apify_allowed_hosts: str = "api.apify.com"
+    apify_monthly_run_budget: int = Field(default=50, ge=0)
+    bus_max_runs_per_trip: int = Field(default=1, ge=0, le=10)
+    bus_provider_timeout_seconds: float = Field(default=60.0, gt=0, le=120)
+    bus_cache_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
+    weather_api_key: SecretStr | None = None
+    weather_enabled: bool = False
+    weatherapi_base_url: str = "https://api.weatherapi.com"
+    weatherapi_allowed_hosts: str = "api.weatherapi.com"
+    open_meteo_base_url: str = "https://api.open-meteo.com"
+    open_meteo_allowed_hosts: str = "api.open-meteo.com"
+    weather_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    weather_cache_ttl_seconds: int = Field(default=3600, ge=60, le=86_400)
     price_history_enabled: bool = True
     price_history_max_age_days: int = Field(default=90, ge=1, le=3650)
     price_history_retention_days: int = Field(default=180, ge=1, le=3650)
@@ -148,12 +178,8 @@ class Settings(BaseSettings):
     estimate_hotel_comfort_max_inr: Decimal = Field(default=Decimal("6500"), gt=0)
     estimate_food_min_per_day_per_traveler: Decimal = Field(default=Decimal("400"), ge=0)
     estimate_food_max_per_day_per_traveler: Decimal = Field(default=Decimal("800"), ge=0)
-    estimate_local_transport_min_per_day_per_traveler: Decimal = Field(
-        default=Decimal("250"), ge=0
-    )
-    estimate_local_transport_max_per_day_per_traveler: Decimal = Field(
-        default=Decimal("600"), ge=0
-    )
+    estimate_local_transport_min_per_day_per_traveler: Decimal = Field(default=Decimal("250"), ge=0)
+    estimate_local_transport_max_per_day_per_traveler: Decimal = Field(default=Decimal("600"), ge=0)
     max_driving_hours_per_day: int = Field(default=10, ge=1, le=16)
     driving_latest_arrival_hour: int = Field(default=21, ge=7, le=23)
     min_stay_hours_per_destination: int = Field(default=6, ge=1, le=48)
@@ -321,10 +347,30 @@ class Settings(BaseSettings):
             self.serpapi_base_url,
             allowed_hosts=serpapi_allowed_hosts,
         )
+        self.railradar_base_url = validate_external_base_url(
+            self.railradar_base_url,
+            allowed_hosts=parse_host_allowlist(self.railradar_allowed_hosts),
+        )
+        self.apify_base_url = validate_external_base_url(
+            self.apify_base_url,
+            allowed_hosts=parse_host_allowlist(self.apify_allowed_hosts),
+        )
+        self.weatherapi_base_url = validate_external_base_url(
+            self.weatherapi_base_url,
+            allowed_hosts=parse_host_allowlist(self.weatherapi_allowed_hosts),
+        )
+        self.open_meteo_base_url = validate_external_base_url(
+            self.open_meteo_base_url,
+            allowed_hosts=parse_host_allowlist(self.open_meteo_allowed_hosts),
+        )
+        classes = tuple(
+            item.strip().upper() for item in self.train_default_classes.split(",") if item.strip()
+        )
+        if not classes or any(not re.fullmatch(r"[A-Z0-9]{1,4}", item) for item in classes):
+            raise ValueError("TRAIN_DEFAULT_CLASSES must contain comma-separated class codes")
+        self.train_default_classes = ",".join(dict.fromkeys(classes))
         if self.price_history_retention_days < self.price_history_max_age_days:
-            raise ValueError(
-                "PRICE_HISTORY_RETENTION_DAYS must be >= PRICE_HISTORY_MAX_AGE_DAYS"
-            )
+            raise ValueError("PRICE_HISTORY_RETENTION_DAYS must be >= PRICE_HISTORY_MAX_AGE_DAYS")
         parse_host_allowlist(self.booking_allowed_hosts)
         if (
             self.groq_extraction_retry_max_completion_tokens
@@ -335,21 +381,69 @@ class Settings(BaseSettings):
                 "GROQ_EXTRACTION_MAX_COMPLETION_TOKENS"
             )
         estimate_ranges = (
-            ("flight base fare", self.estimate_flight_base_min_inr, self.estimate_flight_base_max_inr),
-            ("flight per-km rate", self.estimate_flight_per_km_min_inr, self.estimate_flight_per_km_max_inr),
-            ("flight minimum fare", self.estimate_flight_min_fare_min_inr, self.estimate_flight_min_fare_max_inr),
+            (
+                "flight base fare",
+                self.estimate_flight_base_min_inr,
+                self.estimate_flight_base_max_inr,
+            ),
+            (
+                "flight per-km rate",
+                self.estimate_flight_per_km_min_inr,
+                self.estimate_flight_per_km_max_inr,
+            ),
+            (
+                "flight minimum fare",
+                self.estimate_flight_min_fare_min_inr,
+                self.estimate_flight_min_fare_max_inr,
+            ),
             ("road speed", self.estimate_road_speed_min_kmph, self.estimate_road_speed_max_kmph),
             ("train speed", self.estimate_train_speed_min_kmph, self.estimate_train_speed_max_kmph),
             ("bus speed", self.estimate_bus_speed_min_kmph, self.estimate_bus_speed_max_kmph),
-            ("flight speed", self.estimate_flight_speed_min_kmph, self.estimate_flight_speed_max_kmph),
-            ("train overhead", self.estimate_train_overhead_min_hours, self.estimate_train_overhead_max_hours),
-            ("bus overhead", self.estimate_bus_overhead_min_hours, self.estimate_bus_overhead_max_hours),
-            ("flight overhead", self.estimate_flight_overhead_min_hours, self.estimate_flight_overhead_max_hours),
-            ("budget hotel", self.estimate_hotel_budget_min_inr, self.estimate_hotel_budget_max_inr),
-            ("standard hotel", self.estimate_hotel_standard_min_inr, self.estimate_hotel_standard_max_inr),
-            ("comfort hotel", self.estimate_hotel_comfort_min_inr, self.estimate_hotel_comfort_max_inr),
-            ("food", self.estimate_food_min_per_day_per_traveler, self.estimate_food_max_per_day_per_traveler),
-            ("local transport", self.estimate_local_transport_min_per_day_per_traveler, self.estimate_local_transport_max_per_day_per_traveler),
+            (
+                "flight speed",
+                self.estimate_flight_speed_min_kmph,
+                self.estimate_flight_speed_max_kmph,
+            ),
+            (
+                "train overhead",
+                self.estimate_train_overhead_min_hours,
+                self.estimate_train_overhead_max_hours,
+            ),
+            (
+                "bus overhead",
+                self.estimate_bus_overhead_min_hours,
+                self.estimate_bus_overhead_max_hours,
+            ),
+            (
+                "flight overhead",
+                self.estimate_flight_overhead_min_hours,
+                self.estimate_flight_overhead_max_hours,
+            ),
+            (
+                "budget hotel",
+                self.estimate_hotel_budget_min_inr,
+                self.estimate_hotel_budget_max_inr,
+            ),
+            (
+                "standard hotel",
+                self.estimate_hotel_standard_min_inr,
+                self.estimate_hotel_standard_max_inr,
+            ),
+            (
+                "comfort hotel",
+                self.estimate_hotel_comfort_min_inr,
+                self.estimate_hotel_comfort_max_inr,
+            ),
+            (
+                "food",
+                self.estimate_food_min_per_day_per_traveler,
+                self.estimate_food_max_per_day_per_traveler,
+            ),
+            (
+                "local transport",
+                self.estimate_local_transport_min_per_day_per_traveler,
+                self.estimate_local_transport_max_per_day_per_traveler,
+            ),
         )
         for label, minimum, maximum in estimate_ranges:
             if minimum > maximum:
@@ -403,6 +497,54 @@ class Settings(BaseSettings):
                 "prices will use history or formula fallback.",
             )
         return ()
+
+    @property
+    def railradar_configured(self) -> bool:
+        return bool(
+            self.railradar_enabled
+            and self.rail_radar_api_key is not None
+            and self.rail_radar_api_key.get_secret_value().strip()
+        )
+
+    @property
+    def apify_bus_configured(self) -> bool:
+        return bool(
+            self.bus_provider_enabled
+            and self.apify_api_key is not None
+            and self.apify_api_key.get_secret_value().strip()
+        )
+
+    @property
+    def weather_configured(self) -> bool:
+        return bool(
+            self.weather_enabled
+            and self.weather_api_key is not None
+            and self.weather_api_key.get_secret_value().strip()
+        )
+
+    def part2_provider_configuration_warnings(self) -> tuple[str, ...]:
+        warnings: list[str] = []
+        if self.railradar_enabled and not self.railradar_configured:
+            warnings.append(
+                "RAILRADAR_ENABLED is true but RAIL_RADAR_API_KEY is empty; "
+                "train prices will use history or formula fallback."
+            )
+        if self.qrail_enabled:
+            warnings.append(
+                "QRAIL_ENABLED is true, but Qrail is not called because its current "
+                "REST contract could not be verified."
+            )
+        if self.bus_provider_enabled and not self.apify_bus_configured:
+            warnings.append(
+                "BUS_PROVIDER_ENABLED is true but APIFY_API_KEY is empty; "
+                "bus prices will use history or formula fallback."
+            )
+        if self.weather_enabled and not self.weather_configured:
+            warnings.append(
+                "WEATHER_ENABLED is true but WEATHER_API_KEY is empty; "
+                "weather will try Open-Meteo only when coordinates resolve."
+            )
+        return tuple(warnings)
 
     def tavily_configuration_warnings(self) -> tuple[str, ...]:
         if self.tavily_enabled and not self.tavily_configured:

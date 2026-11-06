@@ -6,6 +6,7 @@ from app.agents.state import TravelState
 from app.core.config import Settings
 from app.i18n.messages import message
 from app.schemas.common import DataSource
+from app.schemas.trip import WeatherForecast
 from app.services.budget_service import BudgetService
 from app.services.fare_estimator import FareEstimator
 from app.services.itinerary_service import ItineraryService
@@ -40,8 +41,7 @@ def build_planning_node(
         if (
             requirements.start_date is not None
             and first_departure is not None
-            and first_departure
-            > at_india_time(requirements.start_date, hour=6)
+            and first_departure > at_india_time(requirements.start_date, hour=6)
         ):
             baseline_legs = RouteService.build_route(
                 requirements,
@@ -53,11 +53,7 @@ def build_planning_node(
                 now=at_india_time(requirements.start_date, hour=5),
             )
             baseline_return_at = next(
-                (
-                    leg.arrival_at
-                    for leg in reversed(baseline_legs)
-                    if leg.arrival_at is not None
-                ),
+                (leg.arrival_at for leg in reversed(baseline_legs) if leg.arrival_at is not None),
                 None,
             )
         fetched_at = state["fetched_at"]
@@ -70,8 +66,9 @@ def build_planning_node(
         )
         price_sources: list[DataSource] = []
         price_warnings: list[str] = []
+        weather: list[WeatherForecast] = []
         if price_engine is not None:
-            fare_plan, price_sources, price_warnings = await price_engine.enrich_plan(
+            fare_plan, price_sources, price_warnings, weather = await price_engine.enrich_plan(
                 trip_id=state["trip_id"],
                 requirements=requirements,
                 plan=fare_plan,
@@ -131,11 +128,7 @@ def build_planning_node(
                     name="distance_formula",
                     price_type="estimate",
                     fetched_at=fetched_at,
-                    status=(
-                        "ok"
-                        if selected_comparison is not None
-                        else "degraded"
-                    ),
+                    status=("ok" if selected_comparison is not None else "degraded"),
                     reason="ok" if selected_comparison is not None else "provider_error",
                 ),
                 DataSource(
@@ -161,9 +154,7 @@ def build_planning_node(
             and requirements.budget is not None
             and budget.estimated_total_min > requirements.budget
         ):
-            budget_warnings.append(
-                message("notice.budget_exceeded", requirements.language)
-            )
+            budget_warnings.append(message("notice.budget_exceeded", requirements.language))
         return {
             "route_options": fare_plan.route_legs,
             "transport_options": fare_plan.transport_options,
@@ -172,6 +163,7 @@ def build_planning_node(
             "budget_breakdown": budget,
             "mode_comparison": fare_plan.mode_comparison,
             "provider_sources": provider_sources,
+            "weather": weather,
             "retry_count": state["retry_count"] + (1 if is_retry else 0),
             "validation_errors": [],
             "warnings": list(

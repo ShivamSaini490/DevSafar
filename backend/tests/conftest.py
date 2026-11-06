@@ -32,6 +32,9 @@ LIVE_INTEGRATION_ENVIRONMENT_VARIABLES = frozenset(
         "QDRANT_API_KEY",
         "QDRANT_URL",
         "TAVILY_API_KEY",
+        "RAIL_RADAR_API_KEY",
+        "APIFY_API_KEY",
+        "WEATHER_API_KEY",
     }
 )
 

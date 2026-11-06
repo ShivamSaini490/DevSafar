@@ -26,6 +26,22 @@ class FlightSearchAlternative(StrictSchema):
     note: str = "Provider display data from a search result, not a confirmed schedule."
 
 
+class SurfaceSearchAlternative(StrictSchema):
+    provider: str
+    amount: Decimal | None = Field(default=None, ge=0)
+    train_number: str | None = None
+    train_name: str | None = None
+    operator: str | None = None
+    service_name: str | None = None
+    service_type: str | None = None
+    duration_minutes: int | None = Field(default=None, ge=0)
+    departure_time: str | None = None
+    arrival_time: str | None = None
+    seat_status: str | None = None
+    seat_count: int | None = Field(default=None, ge=0)
+    note: str = "Provider display data from a search result, not a confirmed schedule."
+
+
 class RouteLeg(StrictSchema):
     origin: str
     destination: str
@@ -65,14 +81,22 @@ class TransportOption(StrictSchema):
     arrival_at: datetime | None = None
     time_source: TimeSource | None = None
     airline: str | None = None
+    train_number: str | None = None
+    train_name: str | None = None
+    travel_class: str | None = None
+    quota_code: str | None = None
+    operator: str | None = None
+    service_name: str | None = None
+    service_type: str | None = None
+    seat_status: str | None = None
+    seat_count: int | None = Field(default=None, ge=0)
     stops: int | None = Field(default=None, ge=0)
     distance_km: Decimal | None = Field(default=None, ge=0)
     price: PriceQuote
-    availability: Literal[
-        "listed_in_search", "unavailable", "unknown"
-    ] = "unknown"
+    availability: Literal["listed_in_search", "unavailable", "unknown"] = "unknown"
     note: str | None = Field(default=None, min_length=1, max_length=300)
     alternatives: list[FlightSearchAlternative] = Field(default_factory=list)
+    service_alternatives: list[SurfaceSearchAlternative] = Field(default_factory=list)
 
     @field_validator("availability", mode="before")
     @classmethod
