@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
 
 from app.core.security import utc_now
+from app.i18n.messages import Language, message
 from app.schemas.common import PriceQuote
 from app.schemas.transport import DrivingSegment, RouteLeg
 from app.schemas.trip import TripRequirements
@@ -229,21 +230,28 @@ class RouteService:
         latest_arrival_hour: int,
         start_date: date | None = None,
         baseline_return_at: datetime | None = None,
+        language: Language = "en",
     ) -> list[str]:
         warnings = [
-            (
-                f"Road leg {leg.origin} to {leg.destination} needs "
-                f"{leg.overnight_stops} overnight rest stop(s) under the "
-                f"{daily_hours}-hour daily driving budget and "
-                f"{latest_arrival_hour}:00 latest-arrival rule."
+            message(
+                "notice.road_overnight_stop",
+                language,
+                origin=leg.origin,
+                destination=leg.destination,
+                stops=leg.overnight_stops,
+                daily_hours=daily_hours,
+                latest_arrival_hour=latest_arrival_hour,
             )
             for leg in route_legs
             if leg.overnight_stops > 0
         ]
         warnings.extend(
-            (
-                f"Road leg {leg.origin} to {leg.destination} has an unavoidable arrival "
-                f"after {latest_arrival_hour}:00; verify a safer stopping point."
+            message(
+                "notice.road_late_arrival",
+                language,
+                origin=leg.origin,
+                destination=leg.destination,
+                latest_arrival_hour=latest_arrival_hour,
             )
             for leg in route_legs
             if any(
@@ -277,10 +285,12 @@ class RouteService:
                 )
                 warnings.insert(
                     0,
-                    (
-                        f"Schedule start shifted from {default_departure.isoformat()} to "
-                        f"{first_departure.isoformat()}; this adds {added_hours:.1f} hours "
-                        "to the return arrival."
+                    message(
+                        "notice.schedule_shifted",
+                        language,
+                        default_departure=default_departure.isoformat(),
+                        actual_departure=first_departure.isoformat(),
+                        added_hours=f"{added_hours:.1f}",
                     ),
                 )
         return warnings

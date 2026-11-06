@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.core.config import Settings
+from app.i18n.messages import Language, message
 from app.schemas.common import PriceQuote
 from app.schemas.hotel import HotelOption
 from app.schemas.transport import RouteLeg, TransportOption
@@ -16,12 +17,8 @@ from app.utils.datetime_utils import INDIA_TIME_ZONE
 
 EstimateMode = Literal["road", "train", "bus", "flight"]
 HotelTier = Literal["budget", "standard", "comfort"]
-ESTIMATE_NOTE = (
-    "rough formula estimate, not a fare quote; rates are configurable estimates"
-)
-UNKNOWN_FLIGHT_NOTE = (
-    "nearest airport must be checked; rates are configurable estimates"
-)
+ESTIMATE_NOTE = message("price.rough_planning_range", "en")
+UNKNOWN_FLIGHT_NOTE = message("price.airport_check", "en")
 DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 MONEY_QUANTUM = Decimal("0.01")
 
@@ -102,6 +99,11 @@ class FareEstimator:
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self._language: Language = "en"
+
+    @property
+    def _estimate_note(self) -> str:
+        return message("price.rough_planning_range", self._language)
 
     @staticmethod
     def airport_code(city: str) -> str | None:
@@ -115,6 +117,7 @@ class FareEstimator:
         road_legs: list[RouteLeg],
         fetched_at: datetime,
     ) -> FareEstimatePlan:
+        self._language = requirements.language
         options_by_mode: dict[EstimateMode, list[TransportOption]] = {
             "road": [],
             "train": [],
@@ -169,7 +172,10 @@ class FareEstimator:
             for mode in options_by_mode
         ]
         recommended_mode, recommendation_note = self._recommend(comparisons, requirements)
-        if recommended_mode == "road":
+        if recommended_mode == "road" and not (
+            requirements.trip_type == "one_way"
+            and requirements.start_date == requirements.end_date
+        ):
             stays = self._hotel_stays(requirements, road_legs, use_actual_road=True)
             hotels = self._hotel_options(stays, fetched_at=fetched_at)
             hotel_total_min, hotel_total_max = self._hotel_cost_range(stays)
@@ -192,6 +198,8 @@ class FareEstimator:
                 comparisons,
                 requirements,
             )
+        preferred_order = {mode: index for index, mode in enumerate(requirements.preferred_modes)}
+        comparisons.sort(key=lambda item: preferred_order.get(item.mode, len(preferred_order)))
         comparisons = [
             comparison.model_copy(
                 update={
@@ -224,10 +232,26 @@ class FareEstimator:
             options_by_mode=options_by_mode,
         )
         warnings = [
-            "Rates are configurable estimates; verify fares, schedules, and availability."
+            message("notice.availability", requirements.language)
         ]
         if recommended_mode is not None and recommended_mode != "road":
-            warnings.append("Feasibility based on rough estimates; verify timetables.")
+            warnings.append(message("notice.rough_estimate", requirements.language))
+        unavailable_preferences = [
+            mode
+            for mode in requirements.preferred_modes
+            if not any(
+                item.mode == mode and item.transport_price.amount_min is not None
+                for item in comparisons
+            )
+        ]
+        if unavailable_preferences:
+            warnings.append(
+                message(
+                    "notice.requested_mode_unavailable",
+                    requirements.language,
+                    mode=unavailable_preferences[0],
+                )
+            )
         if recommended_mode is None:
             warnings.append(recommendation_note)
         return FareEstimatePlan(
@@ -256,20 +280,22 @@ class FareEstimator:
     ) -> TransportOption:
         if mode == "flight":
             return self._flight_leg(leg, fetched_at=fetched_at)
-        distance = leg.distance_km
+        distance = (
+            leg.distance_km
+            or leg.great_circle_distance_km
+            or self._mapped_airport_distance(leg.origin, leg.destination)
+        )
         if distance is None:
             return self._unknown_option(
                 mode=mode,
                 leg=leg,
                 fetched_at=fetched_at,
-                note=(
-                    "road distance is unavailable; rates are configurable estimates"
-                ),
+                note=message("price.road_distance_unavailable", self._language),
             )
         if mode == "road":
             duration = self._road_duration(leg, distance)
             price_min = price_max = _money(distance * self.settings.fuel_cost_per_km)
-            note = ESTIMATE_NOTE
+            note = self._estimate_note
         elif mode == "train":
             duration = self._duration_range(
                 distance,
@@ -294,9 +320,13 @@ class FareEstimator:
                 or not station_known
             )
             note = (
-                f"{ESTIMATE_NOTE}; check station availability"
+                message(
+                    "price.station_check",
+                    self._language,
+                    estimate_note=self._estimate_note,
+                )
                 if checks
-                else ESTIMATE_NOTE
+                else self._estimate_note
             )
         else:
             duration = self._duration_range(
@@ -313,7 +343,7 @@ class FareEstimator:
             )
             price_min = _money(distance * min(bus_rates))
             price_max = _money(distance * max(bus_rates))
-            note = ESTIMATE_NOTE
+            note = self._estimate_note
         return TransportOption(
             origin=leg.origin,
             destination=leg.destination,
@@ -367,7 +397,7 @@ class FareEstimator:
                 mode="flight",
                 leg=leg,
                 fetched_at=fetched_at,
-                note=UNKNOWN_FLIGHT_NOTE,
+                note=message("price.airport_check", self._language),
                 distance=distance,
             )
         duration = self._duration_range(
@@ -387,9 +417,11 @@ class FareEstimator:
             self.settings.estimate_flight_base_max_inr
             + distance * self.settings.estimate_flight_per_km_max_inr,
         )
-        note = (
-            f"{ESTIMATE_NOTE}; mapped airports "
-            f"{origin_airport.code}-{destination_airport.code}"
+        note = message(
+            "price.mapped_airports",
+            self._language,
+            estimate_note=self._estimate_note,
+            airports=f"{origin_airport.code}-{destination_airport.code}",
         )
         return TransportOption(
             origin=leg.origin,
@@ -414,6 +446,23 @@ class FareEstimator:
             availability="unknown",
             note=note,
         )
+
+    @staticmethod
+    def _mapped_airport_distance(origin: str, destination: str) -> Decimal | None:
+        airports = _airport_aliases()
+        origin_airport = airports.get(origin.strip().casefold())
+        destination_airport = airports.get(destination.strip().casefold())
+        if (
+            origin_airport is None
+            or destination_airport is None
+            or origin_airport.code == destination_airport.code
+            or origin_airport.latitude is None
+            or origin_airport.longitude is None
+            or destination_airport.latitude is None
+            or destination_airport.longitude is None
+        ):
+            return None
+        return FareEstimator._airport_distance(origin_airport, destination_airport)
 
     @staticmethod
     def _unknown_option(
@@ -520,7 +569,11 @@ class FareEstimator:
                 provider="distance_formula",
                 observed_at=fetched_at,
                 price_unit="trip transport total",
-                note=notes[0] if notes else "estimate inputs are unavailable",
+                note=(
+                    notes[0]
+                    if notes
+                    else message("price.inputs_unavailable", requirements.language)
+                ),
             )
             return ModeComparison(
                 mode=mode,
@@ -563,7 +616,7 @@ class FareEstimator:
                 provider="distance_formula",
                 observed_at=fetched_at,
                 price_unit="trip transport total",
-                note=ESTIMATE_NOTE,
+                note=self._estimate_note,
             ),
             total_price=PriceQuote(
                 amount_min=total_min,
@@ -575,8 +628,10 @@ class FareEstimator:
                 provider="distance_formula",
                 observed_at=fetched_at,
                 price_unit="trip total",
-                note=(
-                    "transport plus hotel, food, and local transport; " + ESTIMATE_NOTE
+                note=message(
+                    "price.trip_components",
+                    requirements.language,
+                    estimate_note=self._estimate_note,
                 ),
             ),
             meets_deadline_estimate=meets_deadline,
@@ -620,31 +675,67 @@ class FareEstimator:
             and comparison.duration_minutes_max is not None
         ]
         if not known:
-            return None, "No mode has enough distance data for a recommendation."
+            return None, message(
+                "recommendation.no_estimable_mode", requirements.language
+            )
+        preferred = [
+            item for item in known if item.mode in requirements.preferred_modes
+        ]
+        candidates = preferred or known
         meeting = [
             comparison
-            for comparison in known
+            for comparison in candidates
             if comparison.meets_deadline_estimate is True
         ]
         if meeting:
+            prefer_cheapest = requirements.priority != "fastest"
             selected = min(
                 meeting,
+                key=lambda item: (
+                    (
+                        item.transport_price.amount_min or Decimal("Infinity")
+                        if prefer_cheapest
+                        else item.duration_minutes_max or 0
+                    ),
+                    (
+                        item.duration_minutes_max or 0
+                        if prefer_cheapest
+                        else item.transport_price.amount_min or Decimal("Infinity")
+                    ),
+                ),
+            )
+            return selected.mode, message(
+                "recommendation.deadline_cheapest"
+                if prefer_cheapest
+                else "recommendation.deadline_fastest",
+                requirements.language,
+            )
+        if requirements.priority == "cheapest":
+            selected = min(
+                candidates,
                 key=lambda item: (
                     item.transport_price.amount_min or Decimal("Infinity"),
                     item.duration_minutes_max or 0,
                 ),
             )
-            return selected.mode, "Cheapest estimated mode that meets the return deadline."
-        selected = min(
-            known,
-            key=lambda item: (
-                item.duration_minutes_max or 0,
-                item.transport_price.amount_min or Decimal("Infinity"),
-            ),
-        )
+        else:
+            selected = min(
+                candidates,
+                key=lambda item: (
+                    item.duration_minutes_max or 0,
+                    item.transport_price.amount_min or Decimal("Infinity"),
+                ),
+            )
         if requirements.return_deadline is None:
-            return selected.mode, "Fastest estimated mode; no return deadline was provided."
-        return selected.mode, "No estimated mode meets the deadline; fastest estimate selected."
+            return selected.mode, message(
+                "recommendation.no_deadline_cheapest"
+                if requirements.priority == "cheapest"
+                else "recommendation.no_deadline_fastest",
+                requirements.language,
+            )
+        return selected.mode, message(
+            "recommendation.deadline_missed", requirements.language
+        )
 
     def _recommended_legs(
         self,
@@ -668,23 +759,12 @@ class FareEstimator:
                 )
                 for leg, option in zip(road_legs, selected_options, strict=True)
             ]
-        departure = (
-            datetime.combine(
-                requirements.start_date,
-                time(hour=6),
-                tzinfo=INDIA_TIME_ZONE,
-            )
-            if requirements.start_date is not None
-            else None
-        )
+        travel_dates = self.approximate_leg_dates(requirements, len(selected_options))
         legs: list[RouteLeg] = []
-        for source, option in zip(road_legs, selected_options, strict=True):
+        for source, option, travel_date in zip(
+            road_legs, selected_options, travel_dates, strict=True
+        ):
             duration = option.duration_minutes_max
-            arrival = (
-                departure + timedelta(minutes=duration)
-                if departure is not None and duration is not None
-                else None
-            )
             legs.append(
                 RouteLeg(
                     origin=option.origin,
@@ -694,21 +774,14 @@ class FareEstimator:
                     duration_minutes_min=option.duration_minutes_min,
                     duration_minutes_max=option.duration_minutes_max,
                     duration_source="distance_formula",
+                    travel_date=travel_date,
                     distance_km=option.distance_km,
                     great_circle_distance_km=source.great_circle_distance_km,
-                    departure_at=departure,
-                    arrival_at=arrival,
+                    departure_at=None,
+                    arrival_at=None,
                     price=option.price.model_copy(deep=True),
                 )
             )
-            if arrival is not None:
-                stay_hours = (
-                    0
-                    if requirements.origin is not None
-                    and option.destination.casefold() == requirements.origin.casefold()
-                    else self.settings.min_stay_hours_per_destination
-                )
-                departure = arrival + timedelta(hours=stay_hours)
         return legs
 
     def _hotel_stays(
@@ -790,6 +863,17 @@ class FareEstimator:
                         check_out=check_out,
                     )
                 )
+            elif (
+                requirements.trip_type == "one_way"
+                and requirements.start_date == requirements.end_date
+            ):
+                stays.append(
+                    _HotelStay(
+                        destination=leg.destination,
+                        check_in=check_in,
+                        check_out=check_in,
+                    )
+                )
         return stays
 
     def _hotel_options(
@@ -818,13 +902,16 @@ class FareEstimator:
         options: list[HotelOption] = []
         for stay in stays:
             nights = Decimal((stay.check_out - stay.check_in).days)
+            rate_only = nights == 0
             for tier, minimum, maximum in tiers:
                 options.append(
                     HotelOption(
                         destination=stay.destination,
-                        name=(
-                            f"{tier.title()} tier estimate in {stay.destination} "
-                            "(no availability claim)"
+                        name=message(
+                            "price.hotel_tier_name",
+                            self._language,
+                            tier=tier.title(),
+                            destination=stay.destination,
                         ),
                         check_in=stay.check_in,
                         check_out=stay.check_out,
@@ -838,19 +925,35 @@ class FareEstimator:
                             provider="tier_assumption",
                             observed_at=fetched_at,
                             price_unit="one room per night",
-                            note=ESTIMATE_NOTE,
+                            note=self._estimate_note,
                         ),
-                        total_price=PriceQuote(
-                            amount_min=_money(minimum * nights),
-                            amount_max=_money(maximum * nights),
-                            price_type="estimate",
-                            source="tier_assumption",
-                            fetched_at=fetched_at,
-                            status="formula_estimate",
-                            provider="tier_assumption",
-                            observed_at=fetched_at,
-                            price_unit="one room, full stay",
-                            note=ESTIMATE_NOTE,
+                        total_price=(
+                            PriceQuote(
+                                amount=None,
+                                price_type="unknown",
+                                source="tier_assumption",
+                                fetched_at=fetched_at,
+                                status="unavailable",
+                                provider="tier_assumption",
+                                observed_at=fetched_at,
+                                price_unit="stay total; nights required",
+                                note=message(
+                                    "notice.hotel_nights_required", self._language
+                                ),
+                            )
+                            if rate_only
+                            else PriceQuote(
+                                amount_min=_money(minimum * nights),
+                                amount_max=_money(maximum * nights),
+                                price_type="estimate",
+                                source="tier_assumption",
+                                fetched_at=fetched_at,
+                                status="formula_estimate",
+                                provider="tier_assumption",
+                                observed_at=fetched_at,
+                                price_unit="one room, full stay",
+                                note=self._estimate_note,
+                            )
                         ),
                         availability="unknown",
                         tier=tier,

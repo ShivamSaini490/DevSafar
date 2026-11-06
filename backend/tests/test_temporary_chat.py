@@ -109,6 +109,36 @@ async def test_temporary_context_refreshes_ttl_and_is_bounded(
 
 
 @pytest.mark.asyncio
+async def test_temporary_context_keeps_previous_language_for_short_followup(
+    client: AsyncClient,
+) -> None:
+    session_id = _session_id()
+    first = await client.post(
+        "/api/v1/chat/temporary",
+        json={
+            "temp_session_id": session_id,
+            "content": "mujhe Hyderabad se Delhi jana hai",
+        },
+    )
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["language"] == "hinglish"
+    assert first_body["trip"]["language"] == "hinglish"
+
+    followup = await client.post(
+        "/api/v1/chat/temporary",
+        json={
+            "temp_session_id": session_id,
+            "temp_token": first_body["temp_token"],
+            "content": "ok",
+        },
+    )
+    assert followup.status_code == 200, followup.text
+    assert followup.json()["language"] == "hinglish"
+    assert followup.json()["trip"]["language"] == "hinglish"
+
+
+@pytest.mark.asyncio
 async def test_one_tabs_token_cannot_access_another_tabs_context(client: AsyncClient) -> None:
     first_session = _session_id()
     second_session = _session_id()

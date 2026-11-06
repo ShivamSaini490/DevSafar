@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ConfigDict
@@ -8,6 +8,7 @@ from app.core.config import Settings
 from app.core.security import utc_now
 from app.integrations.base import ProviderFailure, SafeProviderHttpClient
 from app.schemas.transport import FlightSearchAlternative
+from app.utils.datetime_utils import INDIA_TIME_ZONE
 
 
 class _LooseModel(BaseModel):
@@ -52,6 +53,10 @@ class FlightProviderResult:
     observed_at: datetime
     total_duration_minutes: int | None = None
     alternatives: tuple[FlightSearchAlternative, ...] = ()
+    departure_at: datetime | None = None
+    arrival_at: datetime | None = None
+    airline: str | None = None
+    stops: int | None = None
 
     @property
     def empty(self) -> bool:
@@ -123,11 +128,21 @@ class SerpApiFlightsProvider:
         alternatives = tuple(
             _alternative(amount, candidate) for amount, candidate in candidates[:4]
         )
+        selected = alternatives[0]
+        departure_at, arrival_at = _validated_times(
+            selected.departure_time,
+            selected.arrival_time,
+            duration_minutes=cheapest.total_duration,
+        )
         return FlightProviderResult(
             amount=cheapest_amount,
             observed_at=observed_at,
             total_duration_minutes=cheapest.total_duration,
             alternatives=alternatives,
+            departure_at=departure_at,
+            arrival_at=arrival_at,
+            airline=selected.airline,
+            stops=selected.stops,
         )
 
 
@@ -161,3 +176,26 @@ def _alternative(amount: Decimal, candidate: _FlightCandidate) -> FlightSearchAl
         departure_time=departure,
         arrival_time=arrival,
     )
+
+
+def _validated_times(
+    departure: str | None,
+    arrival: str | None,
+    *,
+    duration_minutes: int | None,
+) -> tuple[datetime | None, datetime | None]:
+    if not departure or not arrival or duration_minutes is None:
+        return None, None
+    try:
+        departure_at = datetime.strptime(departure, "%Y-%m-%d %H:%M").replace(
+            tzinfo=INDIA_TIME_ZONE
+        )
+        arrival_at = datetime.strptime(arrival, "%Y-%m-%d %H:%M").replace(
+            tzinfo=INDIA_TIME_ZONE
+        )
+    except ValueError:
+        return None, None
+    expected_arrival = departure_at + timedelta(minutes=duration_minutes)
+    if arrival_at + timedelta(minutes=10) < expected_arrival:
+        return None, None
+    return departure_at, arrival_at

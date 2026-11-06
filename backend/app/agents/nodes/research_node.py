@@ -7,9 +7,10 @@ from typing import Any
 from app.agents.state import TravelState
 from app.core.config import Settings
 from app.core.logging import current_request_id
+from app.i18n.messages import message
 from app.integrations.base import ProviderBundle, provider_sources
 from app.rag.retriever import DestinationKnowledgeRetriever, RetrievalResult
-from app.schemas.common import DataSource
+from app.schemas.common import DataSource, DataSourceReason
 from app.schemas.trip import DestinationTip, canonical_place_name_for_comparison
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,23 @@ def build_research_node(
                 destinations=requirements.destinations,
             ),
         )
-        provider_warnings = list(getattr(providers.places, "degradation_warnings", ()))
+        raw_provider_warnings = list(
+            getattr(providers.places, "degradation_warnings", ())
+        )
+        provider_warning_keys = {
+            "Attraction research is temporarily limited by the Tavily daily budget.": (
+                "notice.attraction_search_quota"
+            ),
+            "Attraction extraction is temporarily limited by the Groq daily budget.": (
+                "notice.attraction_extraction_quota"
+            ),
+        }
+        provider_warnings = [
+            message(key, requirements.language)
+            if (key := provider_warning_keys.get(warning)) is not None
+            else warning
+            for warning in raw_provider_warnings
+        ]
         sources = provider_sources(
             providers,
             fetched_at,
@@ -50,9 +67,18 @@ def build_research_node(
         if settings.rag_enabled:
             rag_queries = len(rag_results)
             rag_degraded = rag_retriever is None
+            rag_reason: DataSourceReason = (
+                "not_enabled" if rag_retriever is None else "ok"
+            )
             updated_dates = []
             for result in rag_results:
-                rag_degraded = rag_degraded or result.degraded or not result.items
+                rag_degraded = rag_degraded or result.degraded
+                if (
+                    result.reason not in {"ok", "no_document_for_destination"}
+                    or rag_reason == "ok"
+                    and result.reason == "no_document_for_destination"
+                ):
+                    rag_reason = result.reason
                 for item in result.items[: settings.rag_top_k]:
                     tip = item.to_tip()
                     destination_tips.append(tip)
@@ -64,6 +90,7 @@ def build_research_node(
                     fetched_at=fetched_at,
                     updated_at=max(updated_dates) if updated_dates else None,
                     status="degraded" if rag_degraded else "ok",
+                    reason=rag_reason,
                 )
             )
         external_call_counts = dict(state["external_call_counts"])

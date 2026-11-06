@@ -1,7 +1,9 @@
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from datetime import datetime
+from time import perf_counter
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID, uuid4
 
@@ -24,11 +26,14 @@ from app.core.config import Settings
 from app.core.rate_limiter import ExternalCallBudget
 from app.core.security import utc_now
 from app.core.tracing import ChatMode, graph_tracing_context
+from app.i18n.messages import detect_language, message
 from app.integrations.base import ProviderBundle
 from app.rag.retriever import DestinationKnowledgeRetriever
 from app.schemas.trip import TripResponse
 from app.services.price_engine import PriceEngine
 from app.utils.datetime_utils import india_now
+
+logger = logging.getLogger(__name__)
 
 ProgressStage = Literal["intent", "research", "planning", "validation", "response"]
 ProgressStatus = Literal["started", "completed", "degraded"]
@@ -69,10 +74,20 @@ class TripPlanner(Protocol):
 
 def _progress_node(stage: ProgressStage, node: Callable[[TravelState], Any]) -> Any:
     async def wrapped(state: TravelState) -> dict[str, Any]:
+        started_at = perf_counter()
         callback = _PROGRESS_CALLBACK.get()
         if callback is not None:
             await callback(stage, "started")
-        result = cast(dict[str, Any], await node(state))
+        try:
+            result = cast(dict[str, Any], await node(state))
+        finally:
+            logger.info(
+                "Trip planning stage finished",
+                extra={
+                    "stage": stage,
+                    "elapsed_ms": round((perf_counter() - started_at) * 1000, 2),
+                },
+            )
         status: ProgressStatus = "completed"
         if stage == "research" and any(
             getattr(source, "status", "ok") == "degraded"
@@ -178,6 +193,7 @@ class LangGraphTripPlanner:
             "validation_errors": [],
             "feasible": None,
             "warnings": [],
+            "notices": [],
             "assumptions": [],
             "suggested_followups": [],
             "mode_comparison": [],
@@ -188,6 +204,10 @@ class LangGraphTripPlanner:
             "final_response": None,
         }
         progress_token = _PROGRESS_CALLBACK.set(progress_callback)
+        request_language = detect_language(
+            user_prompt,
+            previous=previous_trip.language if previous_trip is not None else None,
+        )
         try:
             with graph_tracing_context(
                 self.settings,
@@ -203,18 +223,24 @@ class LangGraphTripPlanner:
             raise TripPlanningFailure(
                 "Trip planning timed out",
                 code="planning_timeout",
-                public_message="Trip planning timed out. Please try again.",
+                public_message=message("failure.planning_timeout", request_language),
             ) from exc
         except IntentBudgetExhausted as exc:
             raise TripPlanningFailure(
                 "Groq intent budget exhausted",
                 code="planning_intent_budget_exhausted",
-                public_message="Trip planning capacity is unavailable right now. Please try later.",
+                public_message=message("failure.planning_capacity", request_language),
             ) from exc
         except IntentModelFailure as exc:
-            raise TripPlanningFailure("Trip intent extraction failed") from exc
+            raise TripPlanningFailure(
+                "Trip intent extraction failed",
+                public_message=message("failure.planning_unavailable", request_language),
+            ) from exc
         except Exception as exc:
-            raise TripPlanningFailure("Trip planning failed") from exc
+            raise TripPlanningFailure(
+                "Trip planning failed",
+                public_message=message("failure.planning_unavailable", request_language),
+            ) from exc
         finally:
             _PROGRESS_CALLBACK.reset(progress_token)
         response = output["final_response"]

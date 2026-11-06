@@ -1,6 +1,5 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import NoReturn
 
 import httpx
 import pytest
@@ -423,16 +422,8 @@ async def test_long_road_route_uses_multi_day_schedule_and_misses_deadline(
     assert any("misses the required return deadline" in warning for warning in response.warnings)
     assert any("overnight rest stop" in warning for warning in response.warnings)
     assert {link.mode for link in response.booking_links} >= {"train", "bus", "flight"}
-    assert response.warnings[-4:] == [
-        "Alternative 1: Use the train, bus, or flight search links in booking_links.",
-        "Alternative 2: Extend the trip dates or return deadline.",
-        "Alternative 3: Drop a destination.",
-        "Alternative 4: Increase the budget.",
-    ]
-    assert (
-        "Rates are configurable estimates; verify fares, schedules, and availability."
-        in response.warnings
-    )
+    assert any(item.severity == "alternative" for item in response.notices)
+    assert any(item.code == "availability_caveat" for item in response.notices)
     assert (
         "Road cost assumes a private car at INR 12.00 per km; adjust FUEL_COST_PER_KM."
         in response.warnings
@@ -601,7 +592,7 @@ async def test_configured_minimum_stay_is_applied_to_every_destination(
 
 
 @pytest.mark.asyncio
-async def test_past_start_date_asks_for_clarification_without_research(
+async def test_past_start_date_uses_python_defaults_without_clarification(
     settings: Settings,
 ) -> None:
     requirements = TripRequirements(
@@ -611,13 +602,9 @@ async def test_past_start_date_asks_for_clarification_without_research(
         end_date=date(2026, 10, 30),
     )
 
-    def research_must_not_run(_fetched_at: datetime) -> NoReturn:
-        raise AssertionError("research ran for a past-date clarification")
-
     response = await LangGraphTripPlanner(
         settings,
         intent_model=StaticIntentModel(requirements),
-        provider_factory=research_must_not_run,
         now_provider=lambda: datetime(2026, 10, 30, 12, 0, tzinfo=INDIA_TIME_ZONE),
     ).run(
         conversation_id=None,
@@ -625,12 +612,14 @@ async def test_past_start_date_asks_for_clarification_without_research(
         previous_trip=None,
         chat_mode="saved",
     )
-    assert response.status == "needs_clarification"
-    assert response.warnings == [
-        "Start date is in the past",
-        "What future start date should I use?",
-    ]
-    assert response.route_legs == []
+    assert response.status == "completed"
+    assert response.requirements.start_date == date(2026, 11, 6)
+    assert response.requirements.end_date == date(2026, 11, 8)
+    assert {item.code for item in response.notices} >= {
+        "default_start_date",
+        "default_round_trip_length",
+    }
+    assert response.route_legs
 
 
 @pytest.mark.asyncio

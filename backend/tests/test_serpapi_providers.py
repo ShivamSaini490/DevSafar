@@ -98,6 +98,53 @@ async def test_flights_combines_lists_and_keeps_cheapest_with_display_alternativ
     assert result.total_duration_minutes == 145
     assert result.alternatives[0].airline == "Low Fare Air"
     assert result.alternatives[0].departure_time == "2026-11-03 09:00"
+    assert result.departure_at == datetime(
+        2026, 11, 3, 9, 0, tzinfo=INDIA_TIME_ZONE
+    )
+    assert result.arrival_at == datetime(
+        2026, 11, 3, 11, 25, tzinfo=INDIA_TIME_ZONE
+    )
+    assert result.airline == "Low Fare Air"
+    assert result.stops == 0
+
+
+@pytest.mark.asyncio
+async def test_inconsistent_flight_times_are_dropped_but_duration_is_kept() -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "search_metadata": {"status": "Success"},
+                "search_parameters": {"currency": "INR"},
+                "best_flights": [
+                    {
+                        "price": 6200,
+                        "total_duration": 150,
+                        "flights": [
+                            {
+                                "airline": "Example Air",
+                                "departure_airport": {"time": "2026-11-03 08:00"},
+                                "arrival_airport": {"time": "2026-11-03 09:00"},
+                            }
+                        ],
+                    }
+                ],
+            },
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await SerpApiFlightsProvider(
+            _settings(), _safe_client(client)
+        ).search_one_way(
+            departure_id="HYD",
+            arrival_id="DEL",
+            outbound_date=date(2026, 11, 3),
+        )
+
+    assert result.total_duration_minutes == 150
+    assert result.departure_at is None
+    assert result.arrival_at is None
 
 
 @pytest.mark.asyncio

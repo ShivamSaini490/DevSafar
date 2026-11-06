@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
@@ -11,14 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import LangGraphTripPlanner
 from app.core.config import Settings
+from app.i18n.messages import message
 from app.integrations.base import ProviderFailure
 from app.integrations.serpapi_flights import FlightProviderResult
+from app.integrations.serpapi_hotels import HotelProviderOption, HotelProviderResult
 from app.models.price_history import PriceHistory
 from app.repositories.price_history_repository import (
     PriceHistoryRepository,
     PriceHistoryWrite,
 )
 from app.schemas.common import PriceQuote
+from app.schemas.transport import FlightSearchAlternative
 from app.schemas.trip import TripRequirements, TripResponse
 from app.services.price_engine import QUOTA_WARNING, PriceEngine, PriceQuery
 from app.utils.datetime_utils import INDIA_TIME_ZONE
@@ -47,9 +50,84 @@ class DelhiIntentModel:
             origin="Hyderabad",
             destinations=["Delhi"],
             start_date=date(2026, 11, 10),
-            end_date=date(2026, 11, 12),
+            end_date=None,
             travelers=1,
             return_to_origin=False,
+        )
+
+
+class BrowserRunIntentModel:
+    async def extract_requirements(
+        self, *, user_prompt: str, previous_trip: TripResponse | None
+    ) -> TripRequirements:
+        del user_prompt, previous_trip
+        return TripRequirements(
+            origin="Hyderabad",
+            destinations=["Delhi"],
+            start_date=date(2026, 11, 3),
+            end_date=None,
+            travelers=1,
+            return_to_origin=None,
+        )
+
+
+class OutboundFlights:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def search_one_way(self, **kwargs: object) -> FlightProviderResult:
+        self.calls.append(kwargs)
+        travel_date = kwargs["outbound_date"]
+        assert isinstance(travel_date, date)
+        departure_at = datetime.combine(
+            travel_date,
+            time(6, 0),
+            tzinfo=INDIA_TIME_ZONE,
+        )
+        arrival_at = departure_at + timedelta(minutes=150)
+        airline = "Outbound Air"
+        amount = Decimal("6200")
+        return FlightProviderResult(
+            amount=amount,
+            observed_at=NOW,
+            total_duration_minutes=150,
+            alternatives=(
+                FlightSearchAlternative(
+                    airline=airline,
+                    amount=amount,
+                    stops=0,
+                    departure_time=departure_at.strftime("%Y-%m-%d %H:%M"),
+                    arrival_time=arrival_at.strftime("%Y-%m-%d %H:%M"),
+                ),
+            ),
+            departure_at=departure_at,
+            arrival_at=arrival_at,
+            airline=airline,
+            stops=0,
+        )
+
+
+class FakeHotels:
+    async def search(self, **_kwargs: object) -> HotelProviderResult:
+        return HotelProviderResult(
+            observed_at=NOW,
+            options=tuple(
+                HotelProviderOption(
+                    name=f"{tier.title()} Delhi Hotel",
+                    total_amount=amount,
+                    nightly_amount=amount / 2,
+                    tier=tier,
+                    includes_taxes_fees=True,
+                    tier_method="price_percentile",
+                    tier_percentile=percentile,
+                    property_type="Hotel",
+                )
+                for tier, amount, percentile in (
+                    ("budget", Decimal("5600"), 20),
+                    ("standard", Decimal("7600"), 50),
+                    ("comfort", Decimal("9800"), 80),
+                )
+            ),
         )
 
 
@@ -426,6 +504,139 @@ async def test_temporary_graph_uses_live_engine_without_postgres_history(
         for option in response.transport_options
     )
     assert await db_session_count(app.state.db_session_factory) == 0
+
+
+@pytest.mark.asyncio
+async def test_browser_regression_plain_trip_searches_only_one_way(
+    app: FastAPI,
+    client: AsyncClient,
+    settings: Settings,
+) -> None:
+    del client
+    configured = _settings(settings)
+    flights = OutboundFlights()
+    engine = PriceEngine(
+        configured,
+        app.state.redis,
+        app.state.db_session_factory,
+        flights=flights,  # type: ignore[arg-type]
+        hotels=FakeHotels(),  # type: ignore[arg-type]
+        now_provider=lambda: NOW,
+    )
+    response = await LangGraphTripPlanner(
+        configured,
+        intent_model=BrowserRunIntentModel(),
+        now_provider=lambda: NOW,
+        price_engine=engine,
+    ).run(
+        conversation_id=None,
+        user_prompt="mujhe hyderabad se delhi jana hai 03/11/2026",
+        previous_trip=None,
+        chat_mode="temporary",
+    )
+
+    assert len(flights.calls) == 1
+    assert flights.calls[0]["outbound_date"] == date(2026, 11, 3)
+    assert int(await app.state.redis.get("price:serpapi:month:2026-11")) == 1
+    assert int(
+        await app.state.redis.get(f"price:serpapi:trip:{response.trip_id}")
+    ) == 1
+    assert response.trip_type == "one_way"
+    assert response.trip_type_reason == "default_one_way"
+    assert response.requirements.end_date == date(2026, 11, 3)
+    flight_legs = [leg for leg in response.route_legs if leg.mode == "flight"]
+    assert [leg.travel_date for leg in flight_legs] == [date(2026, 11, 3)]
+    assert all(leg.time_source == "search_result" for leg in flight_legs)
+    assert all(
+        leg.departure_at is not None
+        and leg.arrival_at == leg.departure_at + timedelta(minutes=150)
+        and leg.airline
+        and leg.stops == 0
+        for leg in flight_legs
+    )
+    assert response.feasible is None
+    assert any(item.code == "no_return_deadline" for item in response.notices)
+
+    formula_options = [
+        option for option in response.transport_options if option.mode in {"road", "train", "bus"}
+    ]
+    assert {option.mode for option in formula_options} == {"road", "train", "bus"}
+    assert all(
+        option.price.status == "formula_estimate"
+        and option.price.amount_min is not None
+        and option.price.amount_max is not None
+        and option.duration_minutes_min is not None
+        and option.duration_minutes_max is not None
+        and "rough planning range" in (option.note or "")
+        for option in formula_options
+    )
+    listed = [
+        option for option in response.transport_options if option.mode == "flight"
+    ]
+    assert all(option.availability == "listed_in_search" for option in listed)
+    assert all(option.price.bookable is False for option in listed)
+    assert all(
+        message("price.search_result", "hinglish") in (option.price.note or "")
+        for option in listed
+    )
+    assert len(
+        {
+            (hotel.destination, hotel.check_in, hotel.check_out)
+            for hotel in response.hotels
+        }
+    ) == 1
+    assert all(
+        hotel.availability == "unknown"
+        and hotel.check_in == hotel.check_out
+        and hotel.nightly_price.price_unit == "one room per night"
+        and hotel.total_price.price_type == "unknown"
+        for hotel in response.hotels
+    )
+    assert "serpapi_hotels" not in {source.name for source in response.data_sources}
+    hotel_links = [link for link in response.booking_links if link.mode == "hotel"]
+    assert len(hotel_links) == 1
+
+    numeric_categories = [
+        category
+        for category in response.budget.categories
+        if category.amount is not None
+        or (category.amount_min is not None and category.amount_max is not None)
+    ]
+    assert len(numeric_categories) == len(response.budget.categories)
+    assert response.budget.estimated_total_min == sum(
+        (
+            category.amount
+            if category.amount is not None
+            else category.amount_min or Decimal("0")
+            for category in numeric_categories
+        ),
+        Decimal("0"),
+    )
+    assert response.budget.estimated_total_max == sum(
+        (
+            category.amount
+            if category.amount is not None
+            else category.amount_max or Decimal("0")
+            for category in numeric_categories
+        ),
+        Decimal("0"),
+    )
+    assert response.budget.live_based_total_min is not None
+    assert response.budget.estimate_based_total_min is not None
+    assert response.budget.mixed_confidence is True
+    assert all(
+        source.reason
+        in {
+            "ok",
+            "not_enabled",
+            "quota_exhausted",
+            "timeout",
+            "provider_error",
+            "no_document_for_destination",
+            "circuit_open",
+        }
+        for source in response.data_sources
+    )
 
 
 def test_hotel_history_context_requires_the_same_date_window() -> None:

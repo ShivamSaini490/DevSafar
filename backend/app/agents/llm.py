@@ -74,6 +74,22 @@ _TRIP_REQUIREMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
         },
         "return_deadline": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "return_to_origin": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "language": {
+            "anyOf": [
+                {"type": "string", "enum": ["en", "hinglish"]},
+                {"type": "null"},
+            ]
+        },
+        "preferred_modes": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["train", "flight", "bus", "road"]},
+        },
+        "priority": {
+            "anyOf": [
+                {"type": "string", "enum": ["cheapest", "fastest"]},
+                {"type": "null"},
+            ]
+        },
         "preferences": {"type": "array", "items": {"type": "string"}},
         "ambiguities": {"type": "array", "items": {"type": "string"}},
     },
@@ -86,6 +102,9 @@ _TRIP_REQUIREMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
         "budget",
         "return_deadline",
         "return_to_origin",
+        "language",
+        "preferred_modes",
+        "priority",
         "preferences",
         "ambiguities",
     ],
@@ -606,10 +625,17 @@ def _normalize_requirement_payload(
     if not isinstance(result, Mapping):
         return result
     payload = dict(result)
-    for list_field in ("destinations", "preferences", "ambiguities"):
+    for list_field in (
+        "destinations",
+        "preferred_modes",
+        "preferences",
+        "ambiguities",
+    ):
         if payload.get(list_field) is None:
             payload[list_field] = []
     payload.setdefault("return_to_origin", None)
+    payload.setdefault("language", None)
+    payload.setdefault("priority", None)
     destinations = payload.get("destinations")
     if isinstance(destinations, list):
         payload["destinations"] = [
@@ -693,6 +719,8 @@ def _normalize_requirement_payload(
         payload["return_deadline"] = parsed_deadline
 
     payload["budget"] = _normalize_budget(payload.get("budget"))
+    if payload.get("language") not in {"en", "hinglish"}:
+        payload["language"] = "en"
     return payload
 
 

@@ -114,6 +114,7 @@ async def temporary_chat(
             await lease.release()
     return TemporaryChatResponse(
         assistant_message=turn.assistant_message,
+        language=turn.trip.language,
         temp_token=turn.issued_token,
         context_message_count=turn.context_message_count,
         expires_in_seconds=settings.temporary_chat_ttl_seconds,

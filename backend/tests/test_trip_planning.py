@@ -177,7 +177,8 @@ async def test_return_date_without_time_defaults_to_end_of_day_and_warns(
     assert response.requirements.return_deadline == datetime(
         2026, 11, 5, 23, 59, tzinfo=INDIA_TIME_ZONE
     )
-    assert "Return time not specified; assuming 23:59 Asia/Kolkata." in response.assumptions
+    assert any(item.code == "return_time_defaulted" for item in response.notices)
+    assert any("23:59 Asia/Kolkata" in item for item in response.assumptions)
     assert not any(
         noise in warning.casefold()
         for warning in response.warnings
@@ -424,9 +425,7 @@ async def test_realistic_groq_json_normalizes_full_example_prompt(
     assert trip["budget"]["omitted_categories"] == ["Transport", "Attractions"]
     assert "Travelers not specified; assuming 1." in trip["assumptions"]
     assert not any("timezone" in warning.casefold() for warning in trip["warnings"])
-    assert (
-        "Feasibility based on rough estimates; verify timetables." in trip["warnings"]
-    )
+    assert any(item["code"] == "rough_estimate" for item in trip["notices"])
 
     arrivals = {leg["destination"]: leg["arrival_at"] for leg in trip["route_legs"]}
     for day in trip["itinerary_days"]:
@@ -454,18 +453,13 @@ async def test_realistic_groq_json_normalizes_full_example_prompt(
     assert all(price["price_type"] in {"unknown", "estimate"} for price in prices)
     assert all(price["price_type"] != "live_quote" for price in prices)
     requirements = trip["requirements"]
-    assert requirements == {
-        "origin": "Hyderabad",
-        "destinations": ["Puducherry", "Rameswaram"],
-        "start_date": "2026-10-30",
-        "end_date": "2026-11-01",
-        "travelers": 1,
-        "budget": "15000",
-        "return_deadline": "2026-11-02T10:00:00+05:30",
-        "return_to_origin": True,
-        "preferences": [],
-        "ambiguities": [],
-    }
+    assert requirements["origin"] == "Hyderabad"
+    assert requirements["destinations"] == ["Puducherry", "Rameswaram"]
+    assert requirements["start_date"] == "2026-10-30"
+    assert requirements["end_date"] == "2026-11-01"
+    assert requirements["return_to_origin"] is True
+    assert requirements["trip_type"] == "round_trip"
+    assert requirements["trip_type_reason"] == "return_deadline"
     assert fake_client.calls == 1
     messages = fake_client.inputs[0]
     assert isinstance(messages, list)
@@ -514,7 +508,9 @@ async def test_hyderabad_delhi_without_budget_or_return_has_complete_ranges(
 
     assert response.status_code == 201, response.text
     trip = response.json()["trip"]
-    assert trip["requirements"]["end_date"] == "2026-11-05"
+    assert trip["requirements"]["end_date"] == "2026-11-03"
+    assert trip["trip_type"] == "one_way"
+    assert trip["trip_type_reason"] == "default_one_way"
     assert trip["mode_comparison"]
     flight = next(item for item in trip["mode_comparison"] if item["mode"] == "flight")
     assert flight["duration_minutes_min"] is not None
@@ -532,20 +528,20 @@ async def test_hyderabad_delhi_without_budget_or_return_has_complete_ranges(
         and route_leg["price"]["amount_max"] is not None
     )
     for hotel in trip["hotels"]:
-        assert hotel["total_price"]["amount"] is not None or (
-            hotel["total_price"]["amount_min"] is not None
-            and hotel["total_price"]["amount_max"] is not None
-        )
+        assert hotel["nightly_price"]["price_unit"] == "one room per night"
+        assert hotel["total_price"]["price_type"] == "unknown"
+        assert hotel["total_price"]["amount"] is None
     categories = {item["name"]: item for item in trip["budget"]["categories"]}
-    for name in ("Transport", "Hotels", "Food", "Local transport"):
+    for name in ("Transport", "Food", "Local transport"):
         assert categories[name]["amount"] is not None or (
             categories[name]["amount_min"] is not None
             and categories[name]["amount_max"] is not None
         )
+    assert "Hotels" not in categories
     assert Decimal(trip["budget"]["known_subtotal"]) > 0
     assert trip["budget"]["estimated_total_min"] is not None
     assert trip["budget"]["estimated_total_max"] is not None
-    assert trip["budget"]["omitted_categories"] == ["Attractions"]
+    assert set(trip["budget"]["omitted_categories"]) == {"Hotels", "Attractions"}
     assert fake_client.calls == 1
 
 
@@ -624,17 +620,17 @@ async def test_null_critical_fields_return_specific_clarification_questions(
     assert response.status_code == 201, response.text
     trip = response.json()["trip"]
     assert trip["status"] == "needs_clarification"
-    assert trip["warnings"] == [
-        "Which city are you starting from?",
-        "Which destinations do you want to visit?",
-    ]
+    assert {item["code"] for item in trip["notices"]} >= {
+        "missing_origin",
+        "missing_destination",
+    }
     assert len(trip["assumptions"]) >= 4
     assert trip["route_legs"] == []
     assert fake_client.calls == 1
 
 
 @pytest.mark.asyncio
-async def test_invalid_date_returns_python_generated_clarification(
+async def test_invalid_date_uses_python_default_without_clarification(
     app: FastAPI,
     client: AsyncClient,
     settings: Settings,
@@ -672,9 +668,9 @@ async def test_invalid_date_returns_python_generated_clarification(
 
     assert response.status_code == 201, response.text
     trip = response.json()["trip"]
-    assert trip["status"] == "needs_clarification"
-    assert trip["warnings"] == ["What valid future start date should I use?"]
-    assert trip["route_legs"] == []
+    assert trip["status"] == "completed"
+    assert any(item["code"] == "default_start_date" for item in trip["notices"])
+    assert trip["route_legs"]
     assert fake_client.calls == 1
 
 

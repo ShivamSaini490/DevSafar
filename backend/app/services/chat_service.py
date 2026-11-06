@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import TripPlanner
 from app.core.security import utc_now
+from app.i18n.messages import message
 from app.models.message import Message
 from app.repositories.message_repository import MessageRepository
 from app.schemas.trip import TripResponse
@@ -27,29 +28,35 @@ class AsyncSavedTurn:
 
 
 def summarize_trip(response: TripResponse) -> str:
-    feasibility = (
-        "yes" if response.feasible is True else "no" if response.feasible is False else "unknown"
+    language = response.language
+    feasibility = message(
+        "assistant.feasibility.yes"
+        if response.feasible is True
+        else "assistant.feasibility.no"
+        if response.feasible is False
+        else "assistant.feasibility.unknown",
+        language,
     )
     if response.status == "needs_clarification":
-        reason = "critical trip details are missing"
+        reason = message("assistant.reason.clarification", language)
     elif response.feasible is False:
         reason = (
-            response.warnings[0]
-            if response.warnings
-            else "a current constraint is blocking the plan"
+            next(
+                (item.message for item in response.notices if item.severity == "blocking"),
+                message("assistant.reason.blocked", language),
+            )
         )
     elif response.feasible is None:
-        reason_warning = next(
+        reason = next(
             (
-                warning
-                for warning in response.warnings
-                if warning.startswith("Feasibility")
+                item.message
+                for item in response.notices
+                if item.code in {"no_return_deadline", "rough_estimate"}
             ),
-            "provider-backed timing or pricing is incomplete",
+            message("assistant.reason.incomplete", language),
         )
-        reason = reason_warning.partition(":")[2].strip() or reason_warning
     else:
-        reason = "the verified schedule meets the current deadline and known constraints"
+        reason = message("assistant.reason.verified", language)
 
     if (
         response.budget.estimated_total_min is not None
@@ -60,25 +67,43 @@ def summarize_trip(response: TripResponse) -> str:
             f"{_format_inr(response.budget.estimated_total_max)}"
         )
         if response.requirements.budget is None:
-            cost_sentence = f"Suggested estimate range is {estimate_range}."
+            cost_sentence = message(
+                "assistant.cost.suggested_range",
+                language,
+                estimate_range=estimate_range,
+            )
         else:
-            cost_sentence = (
-                f"Estimated range is {estimate_range} against a budget of INR "
-                f"{_format_inr(response.requirements.budget)}."
+            cost_sentence = message(
+                "assistant.cost.range_with_budget",
+                language,
+                estimate_range=estimate_range,
+                budget=_format_inr(response.requirements.budget),
             )
     else:
         known_cost = _format_inr(response.budget.known_subtotal)
         if response.budget.known_subtotal == 0 and response.budget.unknown_categories:
-            cost_sentence = "Cost estimate is unavailable until route pricing is known."
+            cost_sentence = message("assistant.cost.unavailable", language)
         elif response.requirements.budget is None:
-            cost_sentence = f"Known cost is INR {known_cost}; no budget was specified."
+            cost_sentence = message(
+                "assistant.cost.known_no_budget",
+                language,
+                known_cost=known_cost,
+            )
         else:
-            cost_sentence = (
-                f"Known cost is INR {known_cost} against a budget of INR "
-                f"{_format_inr(response.requirements.budget)}."
+            cost_sentence = message(
+                "assistant.cost.known_with_budget",
+                language,
+                known_cost=known_cost,
+                budget=_format_inr(response.requirements.budget),
             )
     clean_reason = reason.rstrip(".?!").lower()
-    return f"Feasibility: {feasibility}. Main reason: {clean_reason}. {cost_sentence}"
+    return message(
+        "assistant.summary",
+        language,
+        feasibility=feasibility,
+        reason=clean_reason,
+        cost_sentence=cost_sentence,
+    )
 
 
 def _format_inr(value: Decimal) -> str:

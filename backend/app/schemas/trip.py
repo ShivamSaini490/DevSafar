@@ -4,8 +4,9 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, HttpUrl, field_validator, model_validator
+from pydantic import ConfigDict, Field, HttpUrl, field_validator, model_validator
 
+from app.i18n.messages import Language, NoticeCode, NoticeSeverity
 from app.schemas.attraction import AttractionOption
 from app.schemas.budget import BudgetBreakdown
 from app.schemas.common import BookingLink, DataSource, PriceQuote, StrictSchema
@@ -15,6 +16,17 @@ from app.schemas.transport import RouteLeg, TransportOption
 from app.utils.datetime_utils import INDIA_TIME_ZONE
 
 TripStatus = Literal["needs_clarification", "completed", "failed"]
+TripType = Literal["one_way", "round_trip"]
+TripTypeReason = Literal[
+    "explicit_return",
+    "return_date",
+    "return_deadline",
+    "stay_duration",
+    "explicit_one_way",
+    "default_one_way",
+]
+TravelMode = Literal["train", "flight", "bus", "road"]
+TravelPriority = Literal["cheapest", "fastest"]
 
 
 def canonical_place_name(value: str) -> str:
@@ -49,8 +61,38 @@ class TripRequirements(StrictSchema):
     budget: Decimal | None = Field(default=None, ge=0)
     return_deadline: datetime | None = None
     return_to_origin: bool | None = None
+    trip_type: TripType = "one_way"
+    trip_type_reason: TripTypeReason = "default_one_way"
+    language: Language = "en"
+    preferred_modes: list[TravelMode] = Field(default_factory=list)
+    priority: TravelPriority | None = None
+    stay_nights: int | None = Field(default=None, ge=0, le=365)
     preferences: list[str] = Field(default_factory=list)
     ambiguities: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def populate_smart_intent_defaults(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        if "trip_type" not in payload:
+            return_to_origin = payload.get("return_to_origin")
+            payload["trip_type"] = (
+                "round_trip" if return_to_origin is True else "one_way"
+            )
+            payload["trip_type_reason"] = (
+                "explicit_return"
+                if return_to_origin is True
+                else "explicit_one_way"
+                if return_to_origin is False
+                else "default_one_way"
+            )
+        payload.setdefault("language", "en")
+        payload.setdefault("preferred_modes", [])
+        payload.setdefault("priority", None)
+        payload.setdefault("stay_nights", None)
+        return payload
 
     @field_validator("origin")
     @classmethod
@@ -75,6 +117,14 @@ class DestinationTip(StrictSchema):
     snippet: str = Field(min_length=1, max_length=300)
     source_url: HttpUrl
     updated_at: date
+
+
+class Notice(StrictSchema):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    code: NoticeCode
+    severity: NoticeSeverity
+    message: str = Field(min_length=1, max_length=500)
 
 
 class ModeComparison(StrictSchema):
@@ -110,7 +160,11 @@ class TripResponse(StrictSchema):
         )
     )
     requirements: TripRequirements
+    trip_type: TripType = "one_way"
+    trip_type_reason: TripTypeReason = "default_one_way"
+    language: Language = "en"
     feasible: bool | None
+    notices: list[Notice] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
     suggested_followups: list[str] = Field(default_factory=list)
@@ -124,3 +178,24 @@ class TripResponse(StrictSchema):
     destination_tips: list[DestinationTip] = Field(default_factory=list)
     booking_links: list[BookingLink] = Field(default_factory=list)
     mode_comparison: list[ModeComparison] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def populate_backward_compatible_intent_fields(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        payload = dict(value)
+        requirements = payload.get("requirements")
+        if isinstance(requirements, TripRequirements):
+            normalized = requirements
+            payload.setdefault("trip_type", normalized.trip_type)
+            payload.setdefault("trip_type_reason", normalized.trip_type_reason)
+            payload.setdefault("language", normalized.language)
+        elif isinstance(requirements, dict):
+            normalized = TripRequirements.model_validate(requirements)
+            payload["requirements"] = normalized.model_dump()
+            payload.setdefault("trip_type", normalized.trip_type)
+            payload.setdefault("trip_type_reason", normalized.trip_type_reason)
+            payload.setdefault("language", normalized.language)
+        payload.setdefault("notices", [])
+        return payload

@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import logging
@@ -13,6 +14,7 @@ from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.i18n.messages import Language, message
 from app.integrations.base import ProviderFailure
 from app.integrations.serpapi_flights import FlightProviderResult, SerpApiFlightsProvider
 from app.integrations.serpapi_hotels import SerpApiHotelsProvider
@@ -20,7 +22,7 @@ from app.repositories.price_history_repository import (
     PriceHistoryRepository,
     PriceHistoryWrite,
 )
-from app.schemas.common import DataSource, PriceQuote
+from app.schemas.common import DataSource, DataSourceReason, PriceQuote
 from app.schemas.hotel import HotelOption
 from app.schemas.transport import RouteLeg, TransportOption
 from app.schemas.trip import ModeComparison, TripRequirements
@@ -28,8 +30,8 @@ from app.services.fare_estimator import FareEstimatePlan, FareEstimator
 
 logger = logging.getLogger(__name__)
 BookingBucket = Literal["same_day", "1_7_days", "8_30_days", "31_plus"]
-QUOTA_WARNING = "Live fare search budget reached; showing previous or estimated values."
-NO_MATCH_NOTE = "No matching service for the searched date"
+QUOTA_WARNING = message("notice.live_search_quota", "en")
+NO_MATCH_NOTE = message("price.no_matching_service", "en")
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +89,7 @@ class ResolvedPrice:
     quote: PriceQuote
     tried: tuple[str, ...]
     warning: str | None = None
+    reason: DataSourceReason = "ok"
 
 
 class SerpApiQuota:
@@ -154,18 +157,17 @@ class PriceEngine:
     ) -> tuple[FareEstimatePlan, list[DataSource], list[str]]:
         flight_options = [item for item in plan.transport_options if item.mode == "flight"]
         other_options = [item for item in plan.transport_options if item.mode != "flight"]
-        enriched_flights, flight_tried, warnings = await self._enrich_flights(
-            trip_id=trip_id,
-            requirements=requirements,
-            options=flight_options,
+        flight_task = self._enrich_flights(
+            trip_id=trip_id, requirements=requirements, options=flight_options,
             persist_history=persist_history,
         )
-        enriched_hotels, hotel_tried, hotel_warnings = await self._enrich_hotels(
-            trip_id=trip_id,
-            requirements=requirements,
-            formulas=plan.hotels,
+        hotel_task = self._enrich_hotels(
+            trip_id=trip_id, requirements=requirements, formulas=plan.hotels,
             persist_history=persist_history,
         )
+        (enriched_flights, flight_tried, warnings), (
+            enriched_hotels, hotel_tried, hotel_warnings,
+        ) = await asyncio.gather(flight_task, hotel_task)
         warnings.extend(hotel_warnings)
         hotel_min, hotel_max = _hotel_bounds(enriched_hotels, plan)
         comparisons = [
@@ -197,16 +199,19 @@ class PriceEngine:
                 price_type=_source_price_type(enriched_flights),
                 fetched_at=self.now_provider(),
                 status=("ok" if any(x.price.status == "live_search_result" for x in enriched_flights) else "degraded"),
+                reason=_reason_from_tried(flight_tried),
                 providers_tried=list(dict.fromkeys(flight_tried)),
             ),
-            DataSource(
+        ]
+        if any(item.check_out > item.check_in for item in plan.hotels):
+            sources.append(DataSource(
                 name="serpapi_hotels",
                 price_type=_hotel_source_price_type(enriched_hotels),
                 fetched_at=self.now_provider(),
                 status=("ok" if any(x.total_price.status == "live_search_result" for x in enriched_hotels) else "degraded"),
+                reason=_reason_from_tried(hotel_tried),
                 providers_tried=list(dict.fromkeys(hotel_tried)),
-            ),
-        ]
+            ))
         return enriched_plan, sources, list(dict.fromkeys(warnings))
 
     async def _enrich_flights(
@@ -220,10 +225,9 @@ class PriceEngine:
         if not options:
             return [], [], []
         dates = FareEstimator.approximate_leg_dates(requirements, len(options))
-        enriched: list[TransportOption] = []
-        all_tried: list[str] = []
-        warnings: list[str] = []
-        for option, travel_date in zip(options, dates, strict=True):
+        async def enrich_one(
+            option: TransportOption, travel_date: date
+        ) -> tuple[TransportOption, tuple[str, ...], str | None]:
             query = PriceQuery(
                 mode="flight",
                 origin_code=FareEstimator.airport_code(option.origin),
@@ -239,12 +243,9 @@ class PriceEngine:
                 query=query,
                 formula=option.price,
                 persist_history=persist_history,
+                language=requirements.language,
             )
-            all_tried.extend(resolved.tried)
-            if resolved.warning:
-                warnings.append(resolved.warning)
-            enriched.append(
-                option.model_copy(
+            enriched = option.model_copy(
                     update={
                         "provider": resolved.quote.provider,
                         "duration_minutes": (
@@ -265,10 +266,22 @@ class PriceEngine:
                             else option.duration_minutes_max
                         ),
                         "price": resolved.quote,
+                        "travel_date": travel_date,
+                        "departure_at": provider_result.departure_at if provider_result else None,
+                        "arrival_at": provider_result.arrival_at if provider_result else None,
+                        "time_source": (
+                            "search_result"
+                            if provider_result is not None
+                            and provider_result.departure_at is not None
+                            and provider_result.arrival_at is not None
+                            else None
+                        ),
+                        "airline": provider_result.airline if provider_result else None,
+                        "stops": provider_result.stops if provider_result else None,
                         "availability": (
                             "unavailable"
                             if resolved.quote.status == "unavailable"
-                            else "available"
+                            else "listed_in_search"
                             if resolved.quote.status == "live_search_result"
                             else "unknown"
                         ),
@@ -276,7 +289,14 @@ class PriceEngine:
                         "alternatives": list(provider_result.alternatives) if provider_result else [],
                     }
                 )
-            )
+            return enriched, resolved.tried, resolved.warning
+
+        resolved_rows = await asyncio.gather(
+            *(enrich_one(option, travel_date) for option, travel_date in zip(options, dates, strict=True))
+        )
+        enriched = [row[0] for row in resolved_rows]
+        all_tried = [item for row in resolved_rows for item in row[1]]
+        warnings = [row[2] for row in resolved_rows if row[2]]
         return enriched, all_tried, warnings
 
     async def _resolve_flight(
@@ -286,6 +306,7 @@ class PriceEngine:
         query: PriceQuery,
         formula: PriceQuote,
         persist_history: bool = True,
+        language: Language = "en",
     ) -> tuple[ResolvedPrice, FlightProviderResult | None]:
         tried: list[str] = ["redis_cache"]
         cache_key = _cache_key("flight", query)
@@ -296,6 +317,10 @@ class PriceEngine:
                 observed_at=datetime.fromisoformat(cached["observed_at"]),
                 total_duration_minutes=cached.get("total_duration_minutes"),
                 alternatives=(),
+                departure_at=_optional_datetime(cached.get("departure_at")),
+                arrival_at=_optional_datetime(cached.get("arrival_at")),
+                airline=cached.get("airline"),
+                stops=cached.get("stops"),
             )
             return (
                 ResolvedPrice(
@@ -304,7 +329,7 @@ class PriceEngine:
                         provider="SerpApi Google Flights",
                         observed_at=result.observed_at,
                         price_unit=query.price_unit,
-                        note="Cached search result; search result, not a confirmed booking",
+                        note=message("price.cached_search_result", language),
                     ),
                     tried=tuple(tried),
                 ),
@@ -322,17 +347,19 @@ class PriceEngine:
             else:
                 tried.append("SerpApi Google Flights")
                 try:
-                    result = await self.flights.search_one_way(
-                        departure_id=query.origin_code,
-                        arrival_id=query.destination_code,
-                        outbound_date=query.travel_date,
-                        adults=1,
-                    )
+                    async with asyncio.timeout(self.settings.serpapi_timeout_seconds):
+                        result = await self.flights.search_one_way(
+                            departure_id=query.origin_code,
+                            arrival_id=query.destination_code,
+                            outbound_date=query.travel_date,
+                            adults=1,
+                        )
                     if result.empty:
                         quote = _unavailable_quote(
                             provider="SerpApi Google Flights",
                             observed_at=result.observed_at,
                             price_unit=query.price_unit,
+                            note=message("price.no_matching_service", language),
                         )
                         return ResolvedPrice(quote=quote, tried=tuple(tried)), result
                     assert result.amount is not None
@@ -341,6 +368,7 @@ class PriceEngine:
                         provider="SerpApi Google Flights",
                         observed_at=result.observed_at,
                         price_unit=query.price_unit,
+                        note=message("price.search_result", language),
                     )
                     await self._write_cache(
                         cache_key,
@@ -348,6 +376,10 @@ class PriceEngine:
                             "amount": str(result.amount),
                             "observed_at": result.observed_at.isoformat(),
                             "total_duration_minutes": result.total_duration_minutes,
+                            "departure_at": result.departure_at.isoformat() if result.departure_at else None,
+                            "arrival_at": result.arrival_at.isoformat() if result.arrival_at else None,
+                            "airline": result.airline,
+                            "stops": result.stops,
                         },
                         ttl=self.settings.flight_cache_ttl_seconds,
                     )
@@ -356,10 +388,25 @@ class PriceEngine:
                     return ResolvedPrice(quote=quote, tried=tuple(tried)), result
                 except ProviderFailure as exc:
                     provider_failure = exc.code
+                except TimeoutError:
+                    provider_failure = "timeout"
         tried.append(f"live_failed:{provider_failure}")
-        fallback = await self._history_or_formula(query, formula=formula, tried=tried)
-        warning = QUOTA_WARNING if provider_failure == "quota" else None
-        return replace(fallback, warning=warning), None
+        fallback = await self._history_or_formula(
+            query,
+            formula=formula,
+            tried=tried,
+            language=language,
+        )
+        warning = (
+            message("notice.live_search_quota", language)
+            if provider_failure == "quota"
+            else None
+        )
+        return replace(
+            fallback,
+            warning=warning,
+            reason=_failure_reason(provider_failure),
+        ), None
 
     async def _enrich_hotels(
         self,
@@ -371,14 +418,22 @@ class PriceEngine:
     ) -> tuple[list[HotelOption], list[str], list[str]]:
         if not formulas:
             return [], [], []
+        rate_only = [item for item in formulas if item.check_out <= item.check_in]
         grouped: dict[tuple[str, date, date], list[HotelOption]] = {}
         for item in formulas:
+            if item.check_out <= item.check_in:
+                continue
             grouped.setdefault((item.destination, item.check_in, item.check_out), []).append(item)
-        results: list[HotelOption] = []
+        if not grouped:
+            return rate_only, [], []
+        results: list[HotelOption] = list(rate_only)
         tried_all: list[str] = []
         warnings: list[str] = []
-        for (destination, check_in, check_out), formula_group in grouped.items():
-            group, tried, warning = await self._resolve_hotel_group(
+        async def resolve_group(
+            key: tuple[str, date, date], formula_group: list[HotelOption]
+        ) -> tuple[list[HotelOption], list[str], str | None]:
+            destination, check_in, check_out = key
+            return await self._resolve_hotel_group(
                 trip_id=trip_id,
                 destination=destination,
                 check_in=check_in,
@@ -386,7 +441,13 @@ class PriceEngine:
                 travelers=requirements.travelers,
                 formulas=formula_group,
                 persist_history=persist_history,
+                language=requirements.language,
             )
+
+        resolved_groups = await asyncio.gather(
+            *(resolve_group(key, group) for key, group in grouped.items())
+        )
+        for group, tried, warning in resolved_groups:
             results.extend(group)
             tried_all.extend(tried)
             if warning:
@@ -403,6 +464,7 @@ class PriceEngine:
         travelers: int,
         formulas: list[HotelOption],
         persist_history: bool,
+        language: Language,
     ) -> tuple[list[HotelOption], list[str], str | None]:
         nights = max(1, (check_out - check_in).days)
         cache_query = PriceQuery(
@@ -421,9 +483,7 @@ class PriceEngine:
             observed_at = datetime.fromisoformat(str(cached["observed_at"]))
             cached_options: list[HotelOption] = []
             for item in cached.get("options", []):
-                note = (
-                    "Cached hotel search result; search result, not a confirmed booking"
-                )
+                note = message("price.cached_search_result", language)
                 cached_options.append(
                     HotelOption(
                         destination=destination,
@@ -446,6 +506,9 @@ class PriceEngine:
                         ),
                         availability="unknown",
                         tier=item.get("tier"),
+                        tier_method=item.get("tier_method"),
+                        tier_percentile=item.get("tier_percentile"),
+                        property_type=item.get("property_type"),
                         note=note,
                     )
                 )
@@ -461,22 +524,24 @@ class PriceEngine:
             else:
                 tried.append("SerpApi Google Hotels")
                 try:
-                    provider_result = await self.hotels.search(
-                        city=destination,
-                        check_in=check_in,
-                        check_out=check_out,
-                        adults=travelers,
-                    )
+                    async with asyncio.timeout(self.settings.serpapi_timeout_seconds):
+                        provider_result = await self.hotels.search(
+                            city=destination,
+                            check_in=check_in,
+                            check_out=check_out,
+                            adults=travelers,
+                        )
                     if provider_result.empty:
                         unavailable = _unavailable_quote(
                             provider="SerpApi Google Hotels",
                             observed_at=provider_result.observed_at,
                             price_unit="one room, full stay",
+                            note=message("price.no_matching_service", language),
                         )
                         return [
                             HotelOption(
                                 destination=destination,
-                                name="No matching property in search results",
+                                name=message("price.no_matching_property", language),
                                 check_in=check_in,
                                 check_out=check_out,
                                 nightly_price=unavailable.model_copy(
@@ -484,14 +549,14 @@ class PriceEngine:
                                 ),
                                 total_price=unavailable,
                                 availability="unavailable",
-                                note=NO_MATCH_NOTE,
+                                note=message("price.no_matching_service", language),
                             )
                         ], tried, None
                     live_options: list[HotelOption] = []
                     for option in provider_result.options:
-                        note = "lowest listed property in search results (an example, not a guaranteed rate)"
+                        note = message("price.hotel_listing", language)
                         if not option.includes_taxes_fees:
-                            note += "; may exclude taxes and fees"
+                            note += f"; {message('price.tax_fee_caveat', language)}"
                         total_quote = _live_quote(
                             amount=option.total_amount,
                             provider="SerpApi Google Hotels",
@@ -514,8 +579,11 @@ class PriceEngine:
                                 check_out=check_out,
                                 nightly_price=nightly_quote,
                                 total_price=total_quote,
-                                availability="available",
+                                availability="listed_in_search",
                                 tier=option.tier,
+                                tier_method=option.tier_method,
+                                tier_percentile=option.tier_percentile,
+                                property_type=option.property_type,
                                 note=note,
                             )
                         )
@@ -535,6 +603,9 @@ class PriceEngine:
                                     "total_amount": str(item.total_amount),
                                     "nightly_amount": str(item.nightly_amount),
                                     "tier": item.tier,
+                                    "tier_method": item.tier_method,
+                                    "tier_percentile": item.tier_percentile,
+                                    "property_type": item.property_type,
                                 }
                                 for item in provider_result.options
                             ],
@@ -544,6 +615,8 @@ class PriceEngine:
                     return live_options, tried, None
                 except ProviderFailure as exc:
                     provider_failure = exc.code
+                except TimeoutError:
+                    provider_failure = "timeout"
         tried.append(f"live_failed:{provider_failure}")
         fallbacks = await self._hotel_fallbacks(
             destination=destination,
@@ -552,8 +625,15 @@ class PriceEngine:
             travelers=travelers,
             formulas=formulas,
             tried=tried,
+            language=language,
         )
-        return fallbacks, tried, QUOTA_WARNING if provider_failure == "quota" else None
+        return (
+            fallbacks,
+            tried,
+            message("notice.live_search_quota", language)
+            if provider_failure == "quota"
+            else None,
+        )
 
     async def _hotel_fallbacks(
         self,
@@ -564,6 +644,7 @@ class PriceEngine:
         travelers: int,
         formulas: list[HotelOption],
         tried: list[str],
+        language: Language,
     ) -> list[HotelOption]:
         nights = max(1, (check_out - check_in).days)
         output: list[HotelOption] = []
@@ -582,6 +663,7 @@ class PriceEngine:
                 query,
                 formula=formula.total_price,
                 tried=tried,
+                language=language,
             )
             total = resolved.quote
             nightly = _nightly_from_total(total, nights=nights)
@@ -603,6 +685,7 @@ class PriceEngine:
         *,
         formula: PriceQuote,
         tried: list[str],
+        language: Language = "en",
     ) -> ResolvedPrice:
         tried.append("price_history")
         now = self.now_provider()
@@ -623,7 +706,11 @@ class PriceEngine:
                     provider=latest.provider,
                     observed_at=latest.observed_at,
                     price_unit=latest.price_unit,
-                    note=f"Previous comparable quote from {latest.observed_at.isoformat()}",
+                    note=message(
+                        "price.previous_comparable",
+                        language,
+                        observed_at=latest.observed_at.isoformat(),
+                    ),
                     sample_count=len(rows),
                 )
             else:
@@ -640,7 +727,7 @@ class PriceEngine:
                     price_unit=query.price_unit,
                     sample_count=len(rows),
                     bookable=False,
-                    note="Median of comparable historical provider search results",
+                    note=message("price.historical_median", language),
                 )
             return ResolvedPrice(quote=quote, tried=tuple(tried))
         tried.append("formula_estimate")
@@ -663,7 +750,7 @@ class PriceEngine:
                 provider="price_engine",
                 observed_at=now,
                 price_unit=query.price_unit,
-                note="No live result, comparable history, or usable formula estimate",
+                note=message("price.no_usable_value", language),
             ),
             tried=tuple(tried),
         )
@@ -728,6 +815,12 @@ class PriceEngine:
                             "duration_minutes_min": option.duration_minutes_min,
                             "duration_minutes_max": option.duration_minutes_max,
                             "duration_source": option.provider,
+                            "travel_date": option.travel_date,
+                            "departure_at": option.departure_at,
+                            "arrival_at": option.arrival_at,
+                            "time_source": option.time_source,
+                            "airline": option.airline,
+                            "stops": option.stops,
                             "price": option.price,
                         }
                     )
@@ -772,6 +865,14 @@ class PriceEngine:
         duration_min = sum(item[0] or 0 for item in durations) if all(x[0] is not None for x in durations) else None
         duration_max = sum(item[1] or 0 for item in durations) if all(x[1] is not None for x in durations) else None
         live_only = all(item.price.status == "live_search_result" for item in options)
+        provider_arrivals = [item.arrival_at for item in options]
+        last_provider_arrival = provider_arrivals[-1] if provider_arrivals else None
+        meets_deadline_estimate = (
+            last_provider_arrival <= requirements.return_deadline
+            if requirements.return_deadline is not None
+            and last_provider_arrival is not None
+            else None
+        )
         if len(options) == 1 and requirements.travelers == 1 and live_only:
             transport_quote = options[0].price
         else:
@@ -785,7 +886,7 @@ class PriceEngine:
                 provider="price_engine",
                 observed_at=max(item.price.observed_at for item in options),
                 price_unit=f"{requirements.travelers} traveller trip total",
-                note="Planning total assembled from per-leg prices; not a confirmed booking",
+                note=message("price.per_leg_total", requirements.language),
             )
         total = PriceQuote(
             amount_min=low + hotel_min + plan.food_total_min + plan.local_transport_total_min,
@@ -797,7 +898,7 @@ class PriceEngine:
             provider="price_engine",
             observed_at=transport_quote.observed_at,
             price_unit="trip total",
-            note="Mixed planning total; provider search results are not confirmed bookings",
+            note=message("price.mixed_total", requirements.language),
         )
         return original.model_copy(
             update={
@@ -806,6 +907,7 @@ class PriceEngine:
                 "transport_price": transport_quote,
                 "total_price": total,
                 "mixed_confidence": live_only,
+                "meets_deadline_estimate": meets_deadline_estimate,
                 "notes": list(dict.fromkeys([*original.notes, *(x.note for x in options if x.note)])),
             }
         )
@@ -826,16 +928,49 @@ def _cache_key(kind: str, query: PriceQuery) -> str:
     return f"price:{kind}:v1:{digest}"
 
 
+def _optional_datetime(value: object) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def _failure_reason(code: str | None) -> DataSourceReason:
+    if code is None:
+        return "ok"
+    normalized = code.casefold()
+    if normalized in {"disabled_or_missing_key", "not_enabled"}:
+        return "not_enabled"
+    if normalized in {"quota", "credits_exhausted", "quota_exhausted"}:
+        return "quota_exhausted"
+    if normalized == "timeout":
+        return "timeout"
+    if normalized == "circuit_open":
+        return "circuit_open"
+    return "provider_error"
+
+
+def _reason_from_tried(tried: list[str]) -> DataSourceReason:
+    failures = [item.partition(":")[2] for item in tried if item.startswith("live_failed:")]
+    return _failure_reason(failures[-1]) if failures else "ok"
+
+
 def _live_quote(
     *,
     amount: Decimal,
     provider: str,
     observed_at: datetime,
     price_unit: str,
-    note: str = "search result, not a confirmed booking",
+    note: str = message("price.search_result", "en"),
 ) -> PriceQuote:
-    if "search result, not a confirmed booking" not in note.casefold():
-        note = f"{note}; search result, not a confirmed booking"
+    disclaimers = {
+        message("price.search_result", "en").casefold(),
+        message("price.search_result", "hinglish").casefold(),
+    }
+    if not any(item in note.casefold() for item in disclaimers):
+        note = f"{note}; {message('price.search_result', 'en')}"
     return PriceQuote(
         amount=amount,
         price_type="live_quote",

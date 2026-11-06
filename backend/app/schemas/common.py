@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
+from app.i18n.messages import message
+
 PriceType = Literal["live_quote", "estimate", "unknown"]
 PriceStatus = Literal[
     "live_search_result",
@@ -14,6 +16,15 @@ PriceStatus = Literal[
     "formula_estimate",
     "unavailable",
     "stale_snapshot",
+]
+DataSourceReason = Literal[
+    "ok",
+    "not_enabled",
+    "quota_exhausted",
+    "timeout",
+    "provider_error",
+    "no_document_for_destination",
+    "circuit_open",
 ]
 Currency = Literal["INR"]
 
@@ -75,12 +86,17 @@ class PriceQuote(StrictSchema):
             # Legacy estimates did not record samples; classify them as formula estimates.
             payload["status"] = "formula_estimate"
         if payload["status"] == "live_search_result":
-            disclaimer = "search result, not a confirmed booking"
+            disclaimers = {
+                message("price.search_result", "en").casefold(),
+                message("price.search_result", "hinglish").casefold(),
+            }
             note = payload.get("note")
             if not note:
-                payload["note"] = disclaimer
-            elif disclaimer not in str(note).casefold():
-                payload["note"] = f"{note}; {disclaimer}"
+                payload["note"] = message("price.search_result", "en")
+            elif not any(item in str(note).casefold() for item in disclaimers):
+                payload["note"] = (
+                    f"{note}; {message('price.search_result', 'en')}"
+                )
         return payload
 
     @model_validator(mode="after")
@@ -103,7 +119,11 @@ class PriceQuote(StrictSchema):
         if self.status == "live_search_result":
             if self.price_type != "live_quote" or self.amount is None or range_present:
                 raise ValueError("Live search results require one live_quote amount")
-            if "search result, not a confirmed booking" not in (self.note or "").casefold():
+            disclaimers = {
+                message("price.search_result", "en").casefold(),
+                message("price.search_result", "hinglish").casefold(),
+            }
+            if not any(item in (self.note or "").casefold() for item in disclaimers):
                 raise ValueError("Live search results require the booking disclaimer")
         elif self.status in {"previous", "estimated", "formula_estimate"}:
             if self.price_type != "estimate":
@@ -132,6 +152,8 @@ class DataSource(StrictSchema):
         exclude_if=lambda value: value is None,
     )
     status: Literal["ok", "degraded"] = "ok"
+    reason: DataSourceReason = "ok"
+    reason_text: str | None = Field(default=None, min_length=1, max_length=300)
     providers_tried: list[str] = Field(default_factory=list)
     note: str | None = Field(default=None, min_length=1, max_length=300)
 
@@ -159,6 +181,10 @@ class BookingLink(StrictSchema):
     @field_validator("note")
     @classmethod
     def require_booking_disclaimer(cls, value: str) -> str:
-        if "Opening a provider page is not a confirmed booking." not in value:
+        valid_notices = {
+            message("booking.opening_provider", "en"),
+            message("booking.opening_provider", "hinglish"),
+        }
+        if not any(notice in value for notice in valid_notices):
             raise ValueError("Booking links must retain the unconfirmed-booking notice")
         return value

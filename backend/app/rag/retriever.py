@@ -22,6 +22,7 @@ from app.rag.cache import (
 )
 from app.rag.embeddings import EmbeddingProvider
 from app.rag.vector_store import KnowledgeVectorStore, VectorSearchHit
+from app.schemas.common import DataSourceReason
 from app.schemas.trip import DestinationTip, canonical_place_name_for_comparison
 from app.utils.url_validator import validate_public_https_url
 
@@ -57,6 +58,7 @@ class RetrievedKnowledge:
 class RetrievalResult:
     items: list[RetrievedKnowledge]
     degraded: bool
+    reason: DataSourceReason = "ok"
 
 
 class DestinationKnowledgeRetriever(Protocol):
@@ -96,7 +98,7 @@ class RAGRetriever:
                 "embedding model warming up",
                 extra={"request_id": current_request_id()},
             )
-            return RetrievalResult(items=[], degraded=True)
+            return RetrievalResult(items=[], degraded=True, reason="provider_error")
         if model_state == "failed":
             logger.warning(
                 "RAG embedding model unavailable; continuing without destination knowledge",
@@ -107,11 +109,15 @@ class RAGRetriever:
                     ),
                 },
             )
-            return RetrievalResult(items=[], degraded=True)
+            return RetrievalResult(items=[], degraded=True, reason="provider_error")
 
         cached_items = await self._read_tips_cache(canonical_destination)
         if cached_items is not None:
-            return RetrievalResult(items=cached_items[: self.top_k], degraded=False)
+            return RetrievalResult(
+                items=cached_items[: self.top_k],
+                degraded=False,
+                reason="ok" if cached_items else "no_document_for_destination",
+            )
 
         deadline = asyncio.get_running_loop().time() + self.timeout_seconds
         try:
@@ -135,9 +141,13 @@ class RAGRetriever:
             )
             items = self._validated_items(canonical_destination, hits)
             await self._write_tips_cache(canonical_destination, items[: self.top_k])
-            return RetrievalResult(items=items[: self.top_k], degraded=False)
+            return RetrievalResult(
+                items=items[: self.top_k],
+                degraded=False,
+                reason="ok" if items else "no_document_for_destination",
+            )
         except TimeoutError:
-            return RetrievalResult(items=[], degraded=True)
+            return RetrievalResult(items=[], degraded=True, reason="timeout")
         except Exception as exc:
             logger.warning(
                 "RAG retrieval failed; continuing without destination knowledge",
@@ -146,7 +156,7 @@ class RAGRetriever:
                     "error_type": type(exc).__name__,
                 },
             )
-            return RetrievalResult(items=[], degraded=True)
+            return RetrievalResult(items=[], degraded=True, reason="provider_error")
 
     async def _run_stage(
         self,

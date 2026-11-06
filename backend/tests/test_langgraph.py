@@ -53,7 +53,6 @@ async def test_example_prompt_maps_to_canonical_typed_response(
     assert response.requirements.destinations == [
         "Puducherry",
         "Rameshwaram",
-        "Hyderabad",
     ]
     assert response.requirements.return_deadline is not None
     assert response.requirements.return_deadline.utcoffset().total_seconds() == 19_800
@@ -67,16 +66,18 @@ async def test_example_prompt_maps_to_canonical_typed_response(
         leg.duration_source in {"stub", "distance_formula"}
         for leg in response.route_legs
     )
-    assert (
-        "Feasibility based on rough estimates; verify timetables." in response.warnings
-    )
+    assert any(item.code == "rough_estimate" for item in response.notices)
     assert response.destination_tips == []
     assert TripResponse.model_validate(response.model_dump()) == response
     assert set(response.model_dump()) == {
         "trip_id",
         "status",
         "requirements",
+        "trip_type",
+        "trip_type_reason",
+        "language",
         "feasible",
+        "notices",
         "warnings",
         "assumptions",
         "suggested_followups",
@@ -116,12 +117,14 @@ async def test_missing_critical_info_ends_before_research(settings: Settings) ->
     assert response.feasible is None
     assert response.route_legs == []
     assert response.data_sources == []
-    assert response.warnings == [
-        "Which city are you starting from?",
-        "Which destinations do you want to visit?",
-    ]
+    assert {item.code for item in response.notices} >= {
+        "missing_origin",
+        "missing_destination",
+    }
     assert any("7 days from today" in item for item in response.assumptions)
-    assert "Trip length not specified; using 3 days." in response.assumptions
+    assert not any(
+        item.code == "default_round_trip_length" for item in response.notices
+    )
 
 
 @pytest.mark.asyncio
@@ -193,9 +196,7 @@ async def test_missing_optional_budget_and_deadline_continue_without_noise(
     assert response.itinerary_days
     assert "Budget not specified; planning with budget unknown." not in response.warnings
     assert "Return deadline not specified; deadline validation skipped." not in response.warnings
-    assert (
-        "Feasibility based on rough estimates; verify timetables." in response.warnings
-    )
+    assert any(item.code == "rough_estimate" for item in response.notices)
 
 
 @pytest.mark.asyncio
@@ -222,14 +223,9 @@ async def test_deterministic_validation_marks_impossible_plans_infeasible(
     assert response.feasible is False
     assert response.status == "completed"
     assert any(reason in warning for warning in response.warnings)
-    assert reason in response.warnings[0]
+    assert any(item.code == "deadline_missed" for item in response.notices)
     assert {link.mode for link in response.booking_links} >= {"train", "bus", "flight"}
-    assert response.warnings[-4:] == [
-        "Alternative 1: Use the train, bus, or flight search links in booking_links.",
-        "Alternative 2: Extend the trip dates or return deadline.",
-        "Alternative 3: Drop a destination.",
-        "Alternative 4: Increase the budget.",
-    ]
+    assert any(item.severity == "alternative" for item in response.notices)
 
 
 def test_retry_edge_is_bounded_to_two() -> None:

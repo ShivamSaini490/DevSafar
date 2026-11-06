@@ -60,6 +60,7 @@ async def test_saved_conversation_crud_and_message_pagination(
     )
     assert turn.status_code == 201, turn.text
     assert turn.json()["trip"]["status"] == "completed"
+    assert turn.json()["assistant_message"]["language"] == "en"
     assistant_summary = turn.json()["assistant_message"]["content"]
     assert assistant_summary.startswith("Feasibility: unknown.")
     assert "Main reason:" in assistant_summary

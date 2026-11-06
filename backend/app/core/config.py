@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     groq_extraction_include_reasoning: bool = False
     groq_timeout_seconds: float = Field(default=30.0, gt=0, le=60)
     groq_max_retry_wait_seconds: float = Field(default=8.0, ge=0, le=60)
-    graph_timeout_seconds: float = Field(default=60.0, gt=0, le=180)
+    graph_timeout_seconds: float = Field(default=120.0, gt=0, le=300)
     maps_provider: Literal["stub", "osm"] = "stub"
     osrm_base_url: str = "https://router.project-osrm.org"
     nominatim_base_url: str = "https://nominatim.openstreetmap.org"
@@ -223,7 +223,7 @@ class Settings(BaseSettings):
     planning_runs_per_hour_guest: int = Field(default=5, ge=1)
     planning_runs_per_temp_session: int = Field(default=10, ge=1)
     planning_max_concurrent: int = Field(default=3, ge=1, le=100)
-    planning_stream_max_seconds: int = Field(default=120, ge=1, le=600)
+    planning_stream_max_seconds: int = Field(default=180, ge=1, le=600)
     planning_stream_ttl_seconds: int = Field(default=600, ge=60, le=3600)
     planning_stream_heartbeat_seconds: int = Field(default=15, ge=1, le=60)
     groq_daily_call_budget: int = Field(default=1000, ge=0)

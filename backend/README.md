@@ -79,12 +79,15 @@ retry; all attempts still share the three-call per-city cap and Redis-backed Gro
 
 The estimate engine is deterministic Python and makes no external calls. Road distance
 comes from the configured maps result; flight geometry uses the two already-geocoded city
-points. Decimal arithmetic applies configurable rate ranges for road, train, bus, flight,
+points; when a map distance is absent but both cities have reviewed airport coordinates,
+their great-circle distance is used only as a labelled `rough planning range` fallback.
+Decimal arithmetic applies configurable rate ranges for road, train, bus, flight,
 hotel tiers, food, and local transport. Every generated price is labelled `estimate`, has
-a source and timestamp, and carries the note `rates are configurable estimates`.
+a source and timestamp, and carries the note `rough planning range`.
 
 These numbers are **not fares, timetables, availability, or booking quotes**. A missing
-road distance stays unknown. A flight stays unknown when either city is absent from the
+distance stays unknown when neither map distance nor reviewed coordinates exist. A flight
+stays unknown when either city is absent from the
 reviewable airport mapping. Non-road feasibility stays unverified until an actual
 timetable provider is added. No estimate is ever promoted to `live_quote`.
 
@@ -242,7 +245,12 @@ Flight and hotel prices follow one deterministic chain:
 is never a booking claim, every quote is `bookable=false`, and the response states that it
 is a search result rather than a confirmed booking. Unknown amounts remain `null`, never
 zero. Budget totals include only numeric components and list unavailable components in
-`omitted_categories`.
+`omitted_categories`. `known_subtotal` and `estimated_total_min` sum each category's
+`amount` or lower bound; `estimated_total_max` uses each amount or upper bound. Provider
+search components are also summed into `live_based_total_min/max`, while formula,
+historical, and configured-rule components go into `estimate_based_total_min/max`.
+`mixed_confidence=true` means both groups are present; it is not a guaranteed combined
+price.
 
 | Key | Default | Purpose |
 |---|---:|---|

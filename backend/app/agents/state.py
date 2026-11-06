@@ -12,6 +12,7 @@ from app.schemas.transport import RouteLeg, TransportOption
 from app.schemas.trip import (
     DestinationTip,
     ModeComparison,
+    Notice,
     TripRequirements,
     TripResponse,
     TripStatus,
@@ -36,6 +37,7 @@ class TravelState(TypedDict):
     validation_errors: list[str]
     feasible: bool | None
     warnings: list[str]
+    notices: list[Notice]
     assumptions: list[str]
     suggested_followups: list[str]
     mode_comparison: list[ModeComparison]

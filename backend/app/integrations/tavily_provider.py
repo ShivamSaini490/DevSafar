@@ -134,6 +134,7 @@ class TavilyAttractionsProvider:
         self._sleep = sleep
         self._call_budget = call_budget
         self.degradation_warnings: list[str] = []
+        self.degradation_reason = "ok"
         self._base_url = validate_external_base_url(
             settings.tavily_base_url,
             allowed_hosts=settings.tavily_host_allowlist,
@@ -142,6 +143,7 @@ class TavilyAttractionsProvider:
     async def attractions(self, requirements: TripRequirements) -> list[AttractionOption]:
         counts = _ExternalCallCounts()
         self.degradation_warnings = []
+        self.degradation_reason = "ok"
         try:
             destinations = list(
                 dict.fromkeys(
@@ -153,6 +155,7 @@ class TavilyAttractionsProvider:
             if not destinations:
                 return []
             if not self.settings.tavily_configured:
+                self.degradation_reason = "not_enabled"
                 return [self._fallback(destination) for destination in destinations]
 
             searches_used = 0
@@ -254,6 +257,7 @@ class TavilyAttractionsProvider:
         calls = 0
         for attempt in range(MAX_RETRIES + 1):
             if self._call_budget is not None and not await self._call_budget.consume("tavily"):
+                self.degradation_reason = "quota_exhausted"
                 self.degradation_warnings.append(
                     "Attraction research is temporarily limited by the Tavily daily budget."
                 )
@@ -262,6 +266,7 @@ class TavilyAttractionsProvider:
                 calls += 1
                 response = await self._send(headers=headers, body=body)
                 if response.status_code in {432, 433}:
+                    self.degradation_reason = "quota_exhausted"
                     self._log_failure("TavilyCreditsExhausted", response.status_code)
                     return None, calls
                 response.raise_for_status()
@@ -272,6 +277,10 @@ class TavilyAttractionsProvider:
                     status == 429 or (status is not None and status >= 500)
                 )
                 if attempt >= MAX_RETRIES or not retryable:
+                    self.degradation_reason = (
+                        "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException))
+                        else "provider_error"
+                    )
                     self._log_failure(type(exc).__name__, status)
                     return None, calls
                 await self._sleep(RETRY_BACKOFF_SECONDS * (2**attempt))

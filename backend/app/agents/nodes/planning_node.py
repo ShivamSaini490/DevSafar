@@ -4,6 +4,7 @@ from typing import Any
 
 from app.agents.state import TravelState
 from app.core.config import Settings
+from app.i18n.messages import message
 from app.schemas.common import DataSource
 from app.services.budget_service import BudgetService
 from app.services.fare_estimator import FareEstimator
@@ -86,6 +87,10 @@ def build_planning_node(
         )
         budget = BudgetService.build_estimated_range(
             comparison=selected_comparison,
+            transport_options=fare_plan.transport_options,
+            hotels=fare_plan.hotels,
+            travelers=requirements.travelers,
+            language=requirements.language,
             hotel_total_min=fare_plan.hotel_total_min,
             hotel_total_max=fare_plan.hotel_total_max,
             food_total_min=fare_plan.food_total_min,
@@ -131,32 +136,34 @@ def build_planning_node(
                         if selected_comparison is not None
                         else "degraded"
                     ),
+                    reason="ok" if selected_comparison is not None else "provider_error",
                 ),
                 DataSource(
                     name="tier_assumption",
                     price_type="estimate",
                     fetched_at=fetched_at,
                     status="ok",
+                    reason="ok",
                 ),
                 DataSource(
                     name="configured_estimates",
                     price_type="estimate",
                     fetched_at=fetched_at,
                     status="ok",
+                    reason="ok",
                 ),
             ]
         )
         provider_sources.extend(price_sources)
         budget_warnings: list[str] = []
-        if budget.estimated_total_min is not None:
-            if requirements.budget is None:
-                budget_warnings.append(
-                    "No budget was provided; use the estimated total range as a suggested budget."
-                )
-            elif budget.estimated_total_min > requirements.budget:
-                budget_warnings.append(
-                    "The minimum estimated total exceeds the requested budget."
-                )
+        if (
+            budget.estimated_total_min is not None
+            and requirements.budget is not None
+            and budget.estimated_total_min > requirements.budget
+        ):
+            budget_warnings.append(
+                message("notice.budget_exceeded", requirements.language)
+            )
         return {
             "route_options": fare_plan.route_legs,
             "transport_options": fare_plan.transport_options,
@@ -178,6 +185,7 @@ def build_planning_node(
                                 latest_arrival_hour=settings.driving_latest_arrival_hour,
                                 start_date=requirements.start_date,
                                 baseline_return_at=baseline_return_at,
+                                language=requirements.language,
                             )
                             if fare_plan.recommended_mode == "road"
                             else []
@@ -187,10 +195,12 @@ def build_planning_node(
                         *budget_warnings,
                         *(
                             [
-                                "Road cost assumes a private car at INR "
-                                f"{settings.fuel_cost_per_km:f} per km; adjust "
-                                "FUEL_COST_PER_KM.",
-                                "OSRM durations exclude traffic, so real travel time may be longer.",
+                                message(
+                                    "notice.road_cost",
+                                    requirements.language,
+                                    rate=f"{settings.fuel_cost_per_km:f}",
+                                ),
+                                message("notice.traffic", requirements.language),
                             ]
                             if fare_plan.recommended_mode == "road"
                             else []

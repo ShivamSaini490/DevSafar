@@ -12,7 +12,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.core.logging import redact_exception_message
 from app.schemas.attraction import AttractionOption
-from app.schemas.common import DataSource, PriceQuote, PriceType
+from app.schemas.common import DataSource, DataSourceReason, PriceQuote, PriceType
 from app.schemas.hotel import HotelOption
 from app.schemas.transport import RouteLeg, TransportOption
 from app.schemas.trip import TripRequirements
@@ -380,18 +380,25 @@ def provider_sources(
         not attractions
         or any(item.source_url is None or item.entry_fee.source == "stub" for item in attractions)
     )
-    sources: tuple[tuple[str, PriceType, Literal["ok", "degraded"]], ...] = (
+    tavily_reason: DataSourceReason = getattr(
+        bundle.places, "degradation_reason", "provider_error" if tavily_degraded else "ok"
+    )
+    sources: tuple[
+        tuple[str, PriceType, Literal["ok", "degraded"], DataSourceReason], ...
+    ] = (
         (
             bundle.maps_source_name,
             maps_price_type,
             "degraded" if bundle.maps_source_name.startswith("stub") else "ok",
+            "not_enabled" if bundle.maps_source_name.startswith("stub") else "ok",
         ),
         (
             transport_source[0],
             transport_source[1],
             "degraded" if transport_source[0].startswith("stub") else "ok",
+            "not_enabled" if transport_source[0].startswith("stub") else "ok",
         ),
-        ("stub_hotels", "estimate", "degraded"),
+        ("stub_hotels", "estimate", "degraded", "not_enabled"),
         (
             bundle.places_source_name,
             (
@@ -405,6 +412,13 @@ def provider_sources(
                 if tavily_degraded or bundle.places_source_name.startswith("stub")
                 else "ok"
             ),
+            (
+                tavily_reason
+                if tavily_degraded
+                else "not_enabled"
+                if bundle.places_source_name.startswith("stub")
+                else "ok"
+            ),
         ),
     )
     return [
@@ -413,6 +427,7 @@ def provider_sources(
             price_type=price_type,
             fetched_at=fetched_at,
             status=status,
+            reason=reason,
         )
-        for name, price_type, status in sources
+        for name, price_type, status, reason in sources
     ]

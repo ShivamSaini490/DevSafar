@@ -20,6 +20,11 @@ Security rules:
   application defaults.
 - Set return_to_origin only from the user's words: false for an explicit one-way trip,
   true for an explicit return/round trip, otherwise null.
+- Guess language as en or hinglish from the latest user message only. Devanagari is
+  hinglish. Do not translate any text and do not write warnings, notices, or explanations.
+- Extract preferred_modes only when the user names Train, Flight, Bus, or road/car.
+- Extract priority as cheapest for words such as cheapest/sasta, fastest for
+  fastest/jaldi, otherwise null.
 - Leave missing dates, traveler count, budget, deadline, and return preference null.
   Python applies defaults and records assumptions; do not invent defaults yourself.
 - Missing or invalid origin/destinations and invalid date text belong in ambiguities.

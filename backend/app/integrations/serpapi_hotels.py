@@ -29,6 +29,7 @@ class _Rate(_LooseModel):
 
 
 class _Property(_LooseModel):
+    type: str | None = None
     name: str | None = None
     rate_per_night: _Rate | None = None
     total_rate: _Rate | None = None
@@ -51,6 +52,9 @@ class HotelProviderOption:
     nightly_amount: Decimal
     tier: HotelTier | None
     includes_taxes_fees: bool
+    tier_method: Literal["price_percentile", "ranked_price_fallback"] | None = None
+    tier_percentile: int | None = None
+    property_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +112,7 @@ class SerpApiHotelsProvider:
         if currency is not None and currency.upper() != "INR":
             raise ProviderFailure("schema_mismatch", f"{self.name} returned non-INR prices")
         nights = max(1, (check_out - check_in).days)
-        parsed: list[tuple[str, Decimal, Decimal, bool]] = []
+        parsed: list[tuple[str, Decimal, Decimal, bool, str | None]] = []
         for index, property_result in enumerate(response.properties or []):
             total, includes_taxes = _preferred_rate(property_result.total_rate)
             nightly, _nightly_includes_taxes = _preferred_rate(property_result.rate_per_night)
@@ -122,6 +126,7 @@ class SerpApiHotelsProvider:
                     total,
                     nightly,
                     includes_taxes,
+                    property_result.type,
                 )
             )
         if response.properties and not parsed:
@@ -152,23 +157,32 @@ def _positive_decimal(value: object) -> Decimal | None:
 
 
 def _select_tiers(
-    rows: list[tuple[str, Decimal, Decimal, bool]],
+    rows: list[tuple[str, Decimal, Decimal, bool, str | None]],
 ) -> list[HotelProviderOption]:
     if not rows:
         return []
-    tier_indexes: list[tuple[HotelTier, int]]
+    tier_indexes: list[tuple[HotelTier, int, int | None]]
+    method: Literal["price_percentile", "ranked_price_fallback"]
     if len(rows) >= 5:
+        method = "price_percentile"
         tier_indexes = [
-            ("budget", round((len(rows) - 1) * 0.20)),
-            ("standard", round((len(rows) - 1) * 0.50)),
-            ("comfort", round((len(rows) - 1) * 0.80)),
+            ("budget", round((len(rows) - 1) * 0.20), 20),
+            ("standard", round((len(rows) - 1) * 0.50), 50),
+            ("comfort", round((len(rows) - 1) * 0.80), 80),
         ]
     elif len(rows) == 1:
-        tier_indexes = [("budget", 0)]
+        method = "ranked_price_fallback"
+        tier_indexes = [("budget", 0, None)]
     elif len(rows) == 2:
-        tier_indexes = [("budget", 0), ("comfort", 1)]
+        method = "ranked_price_fallback"
+        tier_indexes = [("budget", 0, None), ("comfort", 1, None)]
     else:
-        tier_indexes = [("budget", 0), ("standard", len(rows) // 2), ("comfort", len(rows) - 1)]
+        method = "ranked_price_fallback"
+        tier_indexes = [
+            ("budget", 0, None),
+            ("standard", len(rows) // 2, None),
+            ("comfort", len(rows) - 1, None),
+        ]
     return [
         HotelProviderOption(
             name=rows[index][0],
@@ -176,6 +190,9 @@ def _select_tiers(
             nightly_amount=rows[index][2],
             tier=tier,
             includes_taxes_fees=rows[index][3],
+            tier_method=method,
+            tier_percentile=percentile,
+            property_type=rows[index][4],
         )
-        for tier, index in tier_indexes
+        for tier, index, percentile in tier_indexes
     ]

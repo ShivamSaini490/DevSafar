@@ -71,6 +71,8 @@ class BudgetBreakdown(StrictSchema):
     unknown_categories: list[str] = Field(default_factory=list)
     omitted_categories: list[str] = Field(default_factory=list)
     live_based_total: Decimal | None = Field(default=None, ge=0)
+    live_based_total_min: Decimal | None = Field(default=None, ge=0)
+    live_based_total_max: Decimal | None = Field(default=None, ge=0)
     estimate_based_total_min: Decimal | None = Field(default=None, ge=0)
     estimate_based_total_max: Decimal | None = Field(default=None, ge=0)
     mixed_confidence: bool = False
@@ -140,6 +142,8 @@ class BudgetBreakdown(StrictSchema):
         payload.setdefault("estimated_total_max", None)
         payload.setdefault("omitted_categories", payload.get("unknown_categories", []))
         payload.setdefault("live_based_total", None)
+        payload.setdefault("live_based_total_min", payload.get("live_based_total"))
+        payload.setdefault("live_based_total_max", payload.get("live_based_total"))
         payload.setdefault("estimate_based_total_min", None)
         payload.setdefault("estimate_based_total_max", None)
         payload.setdefault("mixed_confidence", False)
@@ -159,13 +163,13 @@ class BudgetBreakdown(StrictSchema):
         )
         if self.known_subtotal != known_subtotal:
             raise ValueError("known_subtotal must equal known category amounts")
-        expected_unknown = [
+        category_unknown = [
             category.name for category in self.categories if category.price_type == "unknown"
         ]
-        if self.unknown_categories != expected_unknown:
-            raise ValueError("unknown_categories must list categories with unknown amounts")
-        if self.omitted_categories != expected_unknown:
-            raise ValueError("omitted_categories must list unavailable categories")
+        if self.unknown_categories != self.omitted_categories:
+            raise ValueError("unknown_categories and omitted_categories must agree")
+        if any(name not in self.unknown_categories for name in category_unknown):
+            raise ValueError("unknown_categories must include unknown category rows")
         if not self.categories:
             if (
                 self.total_estimated is not None
@@ -186,6 +190,24 @@ class BudgetBreakdown(StrictSchema):
         if self.estimated_total_min is not None:
             if self.total_estimated is not None or self.price_type != "estimate":
                 raise ValueError("A budget range must use estimate with null total_estimated")
+            numeric = [
+                (
+                    category.amount,
+                    category.amount,
+                )
+                if category.amount is not None
+                else (category.amount_min, category.amount_max)
+                for category in self.categories
+                if category.amount is not None
+                or (category.amount_min is not None and category.amount_max is not None)
+            ]
+            expected_min = sum((item[0] or Decimal("0") for item in numeric), Decimal("0"))
+            expected_max = sum((item[1] or Decimal("0") for item in numeric), Decimal("0"))
+            if (
+                self.estimated_total_min != expected_min
+                or self.estimated_total_max != expected_max
+            ):
+                raise ValueError("Estimated totals must equal the category ranges")
             return self
         amounts = [category.amount for category in self.categories]
         if any(amount is None for amount in amounts):

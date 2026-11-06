@@ -3,6 +3,7 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from app.core.security import utc_now
+from app.i18n.messages import Language, message
 from app.schemas.attraction import AttractionOption
 from app.schemas.budget import BudgetBreakdown, BudgetCategory
 from app.schemas.hotel import HotelOption
@@ -40,6 +41,10 @@ class BudgetService:
     def build_estimated_range(
         *,
         comparison: ModeComparison | None,
+        transport_options: list[TransportOption] | None = None,
+        hotels: list[HotelOption] | None = None,
+        travelers: int = 1,
+        language: Language = "en",
         hotel_total_min: Decimal,
         hotel_total_max: Decimal,
         food_total_min: Decimal,
@@ -50,11 +55,23 @@ class BudgetService:
         fetched_at: datetime,
     ) -> BudgetBreakdown:
         categories: list[BudgetCategory] = []
-        transport_min, transport_max = (
-            _price_bounds(comparison.transport_price)
-            if comparison is not None
-            else (None, None)
-        )
+        selected_options = [
+            item
+            for item in (transport_options or [])
+            if comparison is not None and item.mode == comparison.mode
+        ]
+        selected_bounds = [_price_bounds(item.price) for item in selected_options]
+        transport_min: Decimal | None
+        transport_max: Decimal | None
+        if selected_bounds and all(low is not None and high is not None for low, high in selected_bounds):
+            transport_min = sum((low or Decimal("0") for low, _ in selected_bounds), Decimal("0")) * travelers
+            transport_max = sum((high or Decimal("0") for _, high in selected_bounds), Decimal("0")) * travelers
+        else:
+            transport_min, transport_max = (
+                _price_bounds(comparison.transport_price)
+                if comparison is not None
+                else (None, None)
+            )
         if transport_min is None or transport_max is None:
             categories.append(
                 BudgetCategory(
@@ -70,27 +87,27 @@ class BudgetService:
                 )
             )
         else:
+            live_transport = bool(selected_options) and all(
+                item.price.status == "live_search_result" for item in selected_options
+            )
+            transport_amount = (
+                transport_min if live_transport and transport_min == transport_max else None
+            )
             categories.append(
                 BudgetCategory(
                     name="Transport",
-                    amount_min=transport_min,
-                    amount_max=transport_max,
-                    price_type=(
-                        "live_quote"
-                        if comparison is not None
-                        and comparison.transport_price.status == "live_search_result"
-                        else "estimate"
-                    ),
+                    amount=transport_amount,
+                    amount_min=None if transport_amount is not None else transport_min,
+                    amount_max=None if transport_amount is not None else transport_max,
+                    price_type="live_quote" if live_transport else "estimate",
                     source=(
                         comparison.transport_price.source
                         if comparison is not None
                         else "distance_formula"
                     ),
                     fetched_at=fetched_at,
-                    status=(
-                        comparison.transport_price.status
-                        if comparison is not None
-                        else "formula_estimate"
+                    status="live_search_result" if live_transport else (
+                        comparison.transport_price.status if comparison is not None else "formula_estimate"
                     ),
                     provider=(
                         comparison.transport_price.provider
@@ -103,19 +120,49 @@ class BudgetService:
                         else fetched_at
                     ),
                     price_unit="trip transport total",
-                    note=(comparison.transport_price.note if comparison is not None else None),
+                    note=(
+                        message("price.provider_transport_total", language)
+                        if live_transport
+                        else comparison.transport_price.note if comparison is not None else None
+                    ),
                 )
             )
-        categories.extend(
-            [
+        hotel_quotes = [
+            item.total_price
+            for item in (hotels or [])
+            if _price_bounds(item.total_price)[0] is not None
+        ]
+        hotel_bounds = [_price_bounds(item) for item in hotel_quotes]
+        hotel_lows = [low for low, _ in hotel_bounds if low is not None]
+        hotel_highs = [high for _, high in hotel_bounds if high is not None]
+        if hotel_lows and hotel_highs:
+            hotel_total_min = min(hotel_lows)
+            hotel_total_max = max(hotel_highs)
+        live_hotels = bool(hotel_quotes) and all(
+            item.status == "live_search_result" for item in hotel_quotes
+        )
+        if hotel_quotes or hotel_total_min > 0 or hotel_total_max > 0:
+            categories.append(
                 BudgetCategory(
                     name="Hotels",
                     amount_min=hotel_total_min,
                     amount_max=hotel_total_max,
-                    price_type="estimate",
-                    source="tier_assumption",
+                    price_type="live_quote" if live_hotels else "estimate",
+                    source="SerpApi Google Hotels" if live_hotels else "tier_assumption",
                     fetched_at=fetched_at,
-                ),
+                    status="live_search_result" if live_hotels else "formula_estimate",
+                    provider="SerpApi Google Hotels" if live_hotels else "tier_assumption",
+                    observed_at=(max(item.observed_at for item in hotel_quotes) if live_hotels else fetched_at),
+                    price_unit="one room, full stay",
+                    note=(
+                        message("price.provider_hotel_total", language)
+                        if live_hotels
+                        else None
+                    ),
+                )
+            )
+        categories.extend(
+            [
                 BudgetCategory(
                     name="Food",
                     amount_min=food_total_min,
@@ -150,27 +197,23 @@ class BudgetService:
                     fetched_at=fetched_at,
                 )
             )
-        if len(known_attraction_amounts) != len(attractions):
-            categories.append(
-                BudgetCategory(
-                    name=(
-                        "Attractions"
-                        if not known_attraction_amounts
-                        else "Attractions (unpriced entries)"
-                    ),
-                    amount=None,
-                    price_type="unknown",
-                    source="provider_sources",
-                    fetched_at=fetched_at,
-                )
-            )
+        omitted = []
+        if hotels and not hotel_quotes:
+            omitted.append("Hotels")
+        if len(known_attraction_amounts) != len(attractions) or not attractions:
+            omitted.append("Attractions")
         known_subtotal = sum_known_amounts(
             category.amount if category.amount is not None else category.amount_min
             for category in categories
         )
-        unknown_categories = [
-            category.name for category in categories if category.price_type == "unknown"
-        ]
+        unknown_categories = list(
+            dict.fromkeys(
+                [
+                    *(category.name for category in categories if category.price_type == "unknown"),
+                    *omitted,
+                ]
+            )
+        )
         numeric = [
             (category.amount, category.amount)
             if category.amount is not None
@@ -207,8 +250,11 @@ class BudgetService:
                 or (category.amount_min is not None and category.amount_max is not None)
             )
         ]
-        live_total = sum(
+        live_min = sum(
             (item[0] or Decimal("0") for item in live_numeric), Decimal("0")
+        )
+        live_max = sum(
+            (item[1] or Decimal("0") for item in live_numeric), Decimal("0")
         )
         estimate_min = sum(
             (item[0] or Decimal("0") for item in estimate_numeric), Decimal("0")
@@ -228,7 +274,9 @@ class BudgetService:
             known_subtotal=known_subtotal,
             unknown_categories=unknown_categories,
             omitted_categories=unknown_categories,
-            live_based_total=live_total if has_live else None,
+            live_based_total=(live_min if has_live and live_min == live_max else None),
+            live_based_total_min=live_min if has_live else None,
+            live_based_total_max=live_max if has_live else None,
             estimate_based_total_min=estimate_min if has_estimate else None,
             estimate_based_total_max=estimate_max if has_estimate else None,
             mixed_confidence=has_live and has_estimate,

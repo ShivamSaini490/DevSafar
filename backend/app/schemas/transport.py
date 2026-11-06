@@ -1,12 +1,13 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.schemas.common import PriceQuote, StrictSchema
 
 TransportMode = Literal["flight", "train", "bus", "road", "unknown"]
+TimeSource = Literal["search_result", "osrm", "formula"]
 
 
 class DrivingSegment(StrictSchema):
@@ -21,6 +22,7 @@ class FlightSearchAlternative(StrictSchema):
     stops: int = Field(default=0, ge=0)
     departure_time: str | None = None
     arrival_time: str | None = None
+    time_source: Literal["search_result"] = "search_result"
     note: str = "Provider display data from a search result, not a confirmed schedule."
 
 
@@ -32,6 +34,10 @@ class RouteLeg(StrictSchema):
     duration_minutes_min: int | None = Field(default=None, ge=0)
     duration_minutes_max: int | None = Field(default=None, ge=0)
     duration_source: str | None = None
+    travel_date: date | None = None
+    time_source: TimeSource | None = None
+    airline: str | None = None
+    stops: int | None = Field(default=None, ge=0)
     distance_km: Decimal | None = Field(default=None, ge=0)
     great_circle_distance_km: Decimal | None = Field(default=None, ge=0)
     departure_at: datetime | None = None
@@ -54,11 +60,24 @@ class TransportOption(StrictSchema):
     duration_minutes: int | None = Field(default=None, ge=0)
     duration_minutes_min: int | None = Field(default=None, ge=0)
     duration_minutes_max: int | None = Field(default=None, ge=0)
+    travel_date: date | None = None
+    departure_at: datetime | None = None
+    arrival_at: datetime | None = None
+    time_source: TimeSource | None = None
+    airline: str | None = None
+    stops: int | None = Field(default=None, ge=0)
     distance_km: Decimal | None = Field(default=None, ge=0)
     price: PriceQuote
-    availability: Literal["available", "unavailable", "unknown"] = "unknown"
+    availability: Literal[
+        "listed_in_search", "unavailable", "unknown"
+    ] = "unknown"
     note: str | None = Field(default=None, min_length=1, max_length=300)
     alternatives: list[FlightSearchAlternative] = Field(default_factory=list)
+
+    @field_validator("availability", mode="before")
+    @classmethod
+    def normalize_legacy_availability(cls, value: object) -> object:
+        return "listed_in_search" if value == "available" else value
 
     @model_validator(mode="after")
     def validate_duration_range(self) -> "TransportOption":

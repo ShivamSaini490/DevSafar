@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.i18n.messages import Language
 from app.schemas.trip import TripResponse
 
 
@@ -27,6 +28,7 @@ class MessageResponse(BaseModel):
     conversation_id: UUID
     role: Literal["user", "assistant"]
     content: str
+    language: Language | None = None
     created_at: datetime
 
 
@@ -55,6 +57,7 @@ class TemporaryChatRequest(BaseModel):
 
 class TemporaryChatResponse(BaseModel):
     assistant_message: str
+    language: Language
     temp_token: str | None
     context_message_count: int
     expires_in_seconds: int

@@ -2,6 +2,7 @@
 from datetime import date
 from typing import Literal, Protocol
 
+from app.i18n.messages import message
 from app.schemas.common import BookingLink
 from app.schemas.hotel import HotelOption
 from app.schemas.transport import RouteLeg
@@ -35,11 +36,16 @@ class OfficialSearchPageBookingProvider:
         hotels: list[HotelOption],
     ) -> list[BookingLink]:
         links: list[BookingLink] = []
+        booking_notice = message("booking.opening_provider", requirements.language)
+        flight_notice = (
+            f"{booking_notice} "
+            f"{message('booking.flight_caveat', requirements.language)}"
+        )
         for leg_index, leg in enumerate(route_legs):
             travel_date = (
-                leg.departure_at.date()
-                if leg.departure_at is not None
-                else requirements.start_date
+                leg.travel_date
+                or (leg.departure_at.date() if leg.departure_at is not None else None)
+                or requirements.start_date
             )
             if travel_date is None:
                 continue
@@ -47,31 +53,31 @@ class OfficialSearchPageBookingProvider:
                 (
                     "IRCTC",
                     "train",
-                    "Search trains on IRCTC",
+                    message("booking.search_irctc", requirements.language),
                     "https://www.irctc.co.in/nget/train-search",
                 ),
                 (
                     "MakeMyTrip",
                     "train",
-                    "Search trains on MakeMyTrip",
+                    message("booking.search_makemytrip_train", requirements.language),
                     "https://www.makemytrip.com/railways/",
                 ),
                 (
                     "redBus",
                     "bus",
-                    "Search buses on redBus",
+                    message("booking.search_redbus", requirements.language),
                     "https://www.redbus.in/",
                 ),
                 (
                     "MakeMyTrip",
                     "flight",
-                    "Search flights on MakeMyTrip",
+                    message("booking.search_makemytrip_flight", requirements.language),
                     "https://www.makemytrip.com/flights/",
                 ),
                 (
                     "Google Flights",
                     "flight",
-                    "Search flights on Google Flights",
+                    message("booking.search_google_flights", requirements.language),
                     "https://www.google.com/travel/flights",
                 ),
             )
@@ -85,18 +91,25 @@ class OfficialSearchPageBookingProvider:
                     destination=leg.destination,
                     travel_date=travel_date,
                     leg_index=leg_index,
-                    note=(FLIGHT_NOTICE if mode == "flight" else BOOKING_NOTICE),
+                    note=(flight_notice if mode == "flight" else booking_notice),
                 )
                 for provider, mode, label, url in specs
             )
+        seen_stays: set[tuple[str, date, date]] = set()
         for stay_index, hotel in enumerate(hotels):
             if hotel.destination.casefold() == "en route":
                 continue
+            stay = (hotel.destination.casefold(), hotel.check_in, hotel.check_out)
+            if stay in seen_stays:
+                continue
+            seen_stays.add(stay)
             links.append(
                 self._link(
                     provider="Booking.com",
                     mode="hotel",
-                    label="Search hotels on Booking.com main search page",
+                    label=message(
+                        "booking.search_booking_hotels", requirements.language
+                    ),
                     url="https://www.booking.com/",
                     origin=None,
                     destination=hotel.destination,
@@ -104,7 +117,7 @@ class OfficialSearchPageBookingProvider:
                     stay_index=stay_index,
                     check_in=hotel.check_in,
                     check_out=hotel.check_out,
-                    note=BOOKING_NOTICE,
+                    note=booking_notice,
                 )
             )
         return links

@@ -191,9 +191,11 @@ async def test_vague_prompt_completes_with_assumptions_and_estimates(
 
     assert response.status == "completed"
     assert response.requirements.start_date == date(2026, 11, 9)
-    assert response.requirements.end_date == date(2026, 11, 11)
-    assert response.requirements.return_to_origin is True
-    assert len(response.assumptions) == 5
+    assert response.requirements.end_date == date(2026, 11, 9)
+    assert response.requirements.return_to_origin is False
+    assert response.trip_type == "one_way"
+    assert response.trip_type_reason == "default_one_way"
+    assert len(response.assumptions) == 4
     assert 2 <= len(response.suggested_followups) <= 3
     assert {item.mode for item in response.mode_comparison} == {
         "road",
@@ -211,10 +213,8 @@ async def test_vague_prompt_completes_with_assumptions_and_estimates(
     assert response.budget.estimated_total_max is not None
     assert response.budget.estimated_total_min <= response.budget.estimated_total_max
     assert response.feasible is None
-    assert (
-        "No budget was provided; use the estimated total range as a suggested budget."
-        in response.warnings
-    )
+    assert any(item.code == "budget_not_provided" for item in response.notices)
+    assert any(item.code == "hotel_nights_required" for item in response.notices)
     assert all(
         activity.starts_at is None and activity.ends_at is None
         for day in response.itinerary_days
@@ -287,4 +287,4 @@ async def test_budget_below_estimated_min_adds_warning(settings: Settings) -> No
 
     assert response.budget.estimated_total_min is not None
     assert response.budget.estimated_total_min > Decimal("100")
-    assert "The minimum estimated total exceeds the requested budget." in response.warnings
+    assert any(item.code == "budget_exceeded" for item in response.notices)

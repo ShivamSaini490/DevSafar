@@ -124,7 +124,9 @@ async def post_message(
             await lease.release()
     return MessageTurnResponse(
         user_message=MessageResponse.model_validate(turn.user_message),
-        assistant_message=MessageResponse.model_validate(turn.assistant_message),
+        assistant_message=MessageResponse.model_validate(
+            turn.assistant_message
+        ).model_copy(update={"language": turn.trip.language}),
         trip=turn.trip,
     )
 
