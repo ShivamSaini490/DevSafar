@@ -1,81 +1,88 @@
 import { describe, expect, it } from 'vitest'
+import sampleTripJson from '../test-fixtures/trip.sample.json'
 import type { AttractionOption, BookingLink, TripResponse } from '../types/trip.ts'
 import {
   attractionDisplay,
   groupNotices,
+  hotelBookingLinks,
+  isTripResponse,
+  orderedTransportGroups,
   safeBookingGroups,
+  supplementalBudgetCategories,
+  transportBookingLinks,
   tripLanguage,
   tripType,
 } from './tripResult.ts'
 
+function fixtureTrip(): TripResponse {
+  const value: unknown = structuredClone(sampleTripJson)
+  if (!isTripResponse(value)) throw new Error('The backend fixture is not a TripResponse')
+  return value
+}
+
 function minimalTrip(overrides: Partial<TripResponse> = {}): TripResponse {
+  const trip = fixtureTrip()
   return {
-    trip_id: 'trip-1',
-    status: 'completed',
-    requirements: {
-      origin: 'Hyderabad',
-      destinations: ['Delhi'],
-      start_date: null,
-      end_date: null,
-      travelers: 1,
-      budget: null,
-      return_deadline: null,
-      preferences: [],
-      ambiguities: [],
-    },
-    feasible: null,
+    ...trip,
+    notices: [],
     warnings: [],
+    assumptions: [],
+    suggested_followups: [],
     route_legs: [],
     transport_options: [],
     hotels: [],
     attractions: [],
     itinerary_days: [],
-    budget: {
-      currency: 'INR',
-      total_estimated: null,
-      known_subtotal: '0',
-      unknown_categories: [],
-      price_type: 'unknown',
-      categories: [],
-    },
     data_sources: [],
     destination_tips: [],
     booking_links: [],
+    mode_comparison: [],
+    weather: [],
     ...overrides,
   }
 }
 
 function booking(overrides: Partial<BookingLink>): BookingLink {
-  return {
-    provider: 'Provider',
-    mode: 'flight',
-    label: 'Search',
-    url: 'https://example.com/search',
-    origin: 'Hyderabad',
-    destination: 'Delhi',
-    date: '2026-11-10',
-    leg_index: 0,
-    stay_index: null,
-    check_in: null,
-    check_out: null,
-    link_type: 'search_page',
-    price_known: false,
-    note: 'Not a confirmed booking.',
-    ...overrides,
-  }
+  return { ...fixtureTrip().booking_links[0], ...overrides }
 }
 
 describe('trip result helpers', () => {
-  it('groups structured notices and uses warnings only for old trips', () => {
+  it('accepts the complete backend JSON fixture and exposes its nested contract', () => {
+    const value: unknown = structuredClone(sampleTripJson)
+    expect(isTripResponse(value)).toBe(true)
+    if (!isTripResponse(value)) throw new Error('Expected a TripResponse')
+    expect(value.transport_options.find((option) => option.mode === 'train')?.service_alternatives[0].train_number).toBe('12760')
+    expect(value.weather).toHaveLength(3)
+    expect(value.data_sources[0].reason).toBe('no_results')
+  })
+
+  it('groups structured notices by severity and uses warnings only for old trips', () => {
     const structured = groupNotices(minimalTrip({
       warnings: ['legacy duplicate'],
-      notices: [{ code: 'infeasible', severity: 'blocking', message: 'Blocked' }],
+      notices: [
+        { code: 'infeasible', severity: 'blocking', message: 'Blocked' },
+        { code: 'default_travelers', severity: 'assumption', message: 'Assumed one' },
+        { code: 'unknown_prices', severity: 'info', message: 'Unknown price' },
+        { code: 'other_travel_option', severity: 'alternative', message: 'Try rail' },
+      ],
     }))
     expect(structured.blocking.map((item) => item.message)).toEqual(['Blocked'])
-    expect(structured.info).toEqual([])
+    expect(structured.assumption.map((item) => item.message)).toEqual(['Assumed one'])
+    expect(structured.info.map((item) => item.message)).toEqual(['Unknown price'])
+    expect(structured.alternative.map((item) => item.message)).toEqual(['Try rail'])
 
-    const legacy = groupNotices(minimalTrip({ warnings: ['Old warning'] }))
+    const legacy = groupNotices(minimalTrip({ notices: [], warnings: ['Old warning'] }))
     expect(legacy.info.map((item) => item.message)).toEqual(['Old warning'])
+  })
+
+  it('orders every route as flight, train, bus, road without repeating budget fares', () => {
+    const trip = fixtureTrip()
+    const firstGroup = orderedTransportGroups(trip)[0]
+    expect(firstGroup.options.map((option) => option.mode)).toEqual(['flight', 'train', 'bus'])
+    expect(firstGroup.fallbackLegs.map((leg) => leg.mode)).toEqual(['road'])
+
+    const visibleCosts = supplementalBudgetCategories(trip.budget.categories)
+    expect(visibleCosts.map((category) => category.name)).toEqual(['Food'])
   })
 
   it('deduplicates booking links by block and removes unsafe links', () => {
@@ -95,45 +102,83 @@ describe('trip result helpers', () => {
     expect(groups.flatMap((group) => group.links).every((link) => link.url.startsWith('https://'))).toBe(true)
   })
 
+  it('matches safe booking links only to their transport and hotel cards', () => {
+    const current = fixtureTrip()
+    const trainLink = booking({})
+    const flightLink = booking({ provider: 'Flight Provider', mode: 'flight', url: 'https://flights.example.com/' })
+    const hotelLink = booking({
+      provider: 'Hotel Provider',
+      mode: 'hotel',
+      url: 'https://hotels.example.com/',
+      origin: null,
+      destination: current.hotels[0].destination,
+      date: current.hotels[0].check_in,
+      leg_index: null,
+      stay_index: 0,
+      check_in: current.hotels[0].check_in,
+      check_out: current.hotels[0].check_out,
+    })
+    const trip = minimalTrip({
+      hotels: current.hotels,
+      booking_links: [trainLink, flightLink, hotelLink, { ...flightLink, url: 'javascript:alert(1)' }],
+    })
+
+    expect(transportBookingLinks(trip, 'train', trainLink.origin!, trainLink.destination, trainLink.date).map((link) => link.provider)).toEqual(['IRCTC'])
+    expect(transportBookingLinks(trip, 'flight', flightLink.origin!, flightLink.destination, flightLink.date).map((link) => link.provider)).toEqual(['Flight Provider'])
+    expect(transportBookingLinks(trip, 'bus', trainLink.origin!, trainLink.destination, trainLink.date)).toEqual([])
+    expect(hotelBookingLinks(trip, 0).map((link) => link.provider)).toEqual(['Hotel Provider'])
+  })
+
   it('hides stub attractions and returns a destination fallback with source reason', () => {
+    const current = fixtureTrip()
     const stub = {
+      ...current.attractions[0],
       destination: 'Delhi',
       name: 'Stub attraction in Delhi',
       category: null,
       description: 'Unavailable',
-      entry_fee: {
-        amount: null,
-        currency: 'INR',
-        price_type: 'unknown',
-        source: 'stub',
-        fetched_at: '2026-11-04T00:00:00Z',
-      },
-      opening_hours: null,
+      entry_fee: { ...current.attractions[0].entry_fee, source: 'stub', provider: 'stub' },
       source_url: null,
       additional_source_urls: [],
       source_domain: null,
-      fetched_at: '2026-11-04T00:00:00Z',
     } satisfies AttractionOption
     const display = attractionDisplay(minimalTrip({
+      requirements: { ...current.requirements, destinations: ['Delhi'] },
       attractions: [stub],
       data_sources: [{
+        ...current.data_sources[0],
         name: 'tavily',
         price_type: 'unknown',
-        fetched_at: '2026-11-04T00:00:00Z',
         status: 'degraded',
         reason: 'timeout',
+        reason_text: null,
       }],
     }))
     expect(display.attractions).toEqual([])
-    expect(display.fallbacks).toEqual([{ destination: 'Delhi', reason: 'timeout', reasonText: undefined }])
+    expect(display.fallbacks).toEqual([{ destination: 'Delhi', reason: 'timeout', reasonText: null }])
   })
 
-  it('keeps old trips without new fields compatible', () => {
-    const oldTrip = minimalTrip({ destination_tips: undefined })
-    oldTrip.requirements.return_to_origin = true
+  it('keeps helpers compatible with trips saved before the new fields existed', () => {
+    const oldTrip = minimalTrip()
+    const oldRecord = oldTrip as unknown as Record<string, unknown>
+    const oldRequirements = oldTrip.requirements as unknown as Record<string, unknown>
+    delete oldRecord.trip_type
+    delete oldRecord.trip_type_reason
+    delete oldRecord.language
+    delete oldRecord.notices
+    delete oldRecord.weather
+    delete oldRecord.destination_tips
+    delete oldRecord.mode_comparison
+    delete oldRecord.suggested_followups
+    delete oldRequirements.trip_type
+    delete oldRequirements.trip_type_reason
+    delete oldRequirements.language
+    oldRequirements.return_to_origin = true
+
     expect(tripLanguage(oldTrip)).toBe('en')
     expect(tripType(oldTrip)).toBe('round_trip')
     expect(groupNotices(oldTrip)).toEqual({ blocking: [], assumption: [], info: [], alternative: [] })
     expect(safeBookingGroups(oldTrip)).toEqual([])
+    expect(orderedTransportGroups(oldTrip)).toEqual([])
   })
 })

@@ -2,10 +2,11 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import Conversation
+from app.models.trip import Trip
 
 
 class ConversationRepository:
@@ -69,3 +70,25 @@ class ConversationRepository:
 
     async def delete(self, conversation: Conversation) -> None:
         await self.session.delete(conversation)
+
+    async def list_ids_for_owner(self, owner_id: UUID) -> tuple[list[UUID], list[UUID]]:
+        conversation_ids = list(
+            (
+                await self.session.scalars(
+                    select(Conversation.id).where(Conversation.owner_id == owner_id)
+                )
+            ).all()
+        )
+        if not conversation_ids:
+            return [], []
+        trip_ids = list(
+            (
+                await self.session.scalars(
+                    select(Trip.id).where(Trip.conversation_id.in_(conversation_ids))
+                )
+            ).all()
+        )
+        return conversation_ids, trip_ids
+
+    async def delete_all_for_owner(self, owner_id: UUID) -> None:
+        await self.session.execute(delete(Conversation).where(Conversation.owner_id == owner_id))

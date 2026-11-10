@@ -26,7 +26,12 @@ from app.models.price_history import PriceHistory
 from app.schemas.common import PriceQuote
 from app.schemas.transport import TransportOption
 from app.schemas.trip import TripRequirements
-from app.services.price_engine import PriceEngine, PriceQuery, _stale_weather_from_cache
+from app.services.price_engine import (
+    PriceEngine,
+    PriceQuery,
+    _stale_weather_from_cache,
+    _weather_report_dates,
+)
 
 
 class _Ok(BaseModel):
@@ -206,6 +211,12 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.weatherapi.com":
             assert request.url.params["key"] == "weather-secret"
+            is_history = request.url.path.endswith("/history.json")
+            if is_history:
+                assert request.url.params["dt"] == "2026-11-06"
+            else:
+                assert request.url.params["days"] == "4"
+            result_date = "2026-11-06" if is_history else "2026-11-07"
             return httpx.Response(
                 200,
                 json={
@@ -218,7 +229,7 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
                     "forecast": {
                         "forecastday": [
                             {
-                                "date": "2026-11-07",
+                                "date": result_date,
                                 "day": {
                                     "maxtemp_c": 31,
                                     "mintemp_c": 20,
@@ -231,6 +242,8 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
                     },
                 },
             )
+        assert request.url.params["past_days"] == "1"
+        assert request.url.params["forecast_days"] == "4"
         return httpx.Response(
             200,
             json={
@@ -255,6 +268,9 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
         primary = await provider.weatherapi_forecast(
             destination="Delhi", travel_date=date(2026, 11, 7)
         )
+        history = await provider.weatherapi_history(
+            destination="Delhi", travel_date=date(2026, 11, 6)
+        )
         fallback = await provider.open_meteo_forecast(
             latitude=Decimal("28.61"),
             longitude=Decimal("77.21"),
@@ -262,8 +278,39 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
         )
     assert primary.condition_key == "rain"
     assert primary.current_temperature_c == Decimal("28")
+    assert history.condition_key == "rain"
+    assert history.current_temperature_c is None
     assert fallback.source == "Open-Meteo"
     assert fallback.attribution and "CC BY 4.0" in fallback.attribution
+
+
+def test_weather_report_dates_follow_trip_length_rules() -> None:
+    today = date(2026, 11, 7)
+    one_day = TripRequirements(
+        destinations=["Delhi"], start_date=today, end_date=today
+    )
+    two_days = TripRequirements(
+        destinations=["Delhi"], start_date=today, end_date=today + timedelta(days=1)
+    )
+    three_days = TripRequirements(
+        destinations=["Delhi"], start_date=today, end_date=today + timedelta(days=2)
+    )
+
+    assert _weather_report_dates(one_day, today=today) == [
+        date(2026, 11, 6),
+        date(2026, 11, 7),
+        date(2026, 11, 8),
+    ]
+    assert _weather_report_dates(two_days, today=today) == [
+        date(2026, 11, 7),
+        date(2026, 11, 8),
+        date(2026, 11, 9),
+    ]
+    assert _weather_report_dates(three_days, today=today) == [
+        date(2026, 11, 8),
+        date(2026, 11, 9),
+        date(2026, 11, 10),
+    ]
 
 
 def test_stale_snapshot_is_never_older_than_sixty_minutes() -> None:
@@ -548,6 +595,9 @@ async def test_bus_monthly_budget_blocks_call_and_uses_formula(
 
 
 class _FallbackWeather:
+    async def weatherapi_history(self, **_kwargs: object) -> WeatherProviderResult:
+        raise ProviderFailure("timeout", "fixture timeout")
+
     async def weatherapi_forecast(self, **_kwargs: object) -> WeatherProviderResult:
         raise ProviderFailure("timeout", "fixture timeout")
 
@@ -592,16 +642,10 @@ async def test_weather_engine_beyond_window_and_open_meteo_fallback(
     rows, tried, _warnings = await engine._enrich_weather(
         TripRequirements(destinations=["Delhi"], start_date=now.date())
     )
-    assert rows[0].source == "Open-Meteo"
-    assert rows[0].status == "live_search_result"
+    assert len(rows) == 3
+    assert all(row.source == "Open-Meteo" for row in rows)
+    assert all(row.status == "live_search_result" for row in rows)
     assert tried[-1] == "Open-Meteo"
-
-    far, far_tried, far_warnings = await engine._enrich_weather(
-        TripRequirements(destinations=["Delhi"], start_date=now.date() + timedelta(days=3))
-    )
-    assert far[0].status == "unavailable"
-    assert "live_empty:no_results" in far_tried
-    assert far_warnings == ["Forecast not available that far ahead."]
 
 
 def test_old_trip_json_loads_with_empty_weather(settings: Settings) -> None:

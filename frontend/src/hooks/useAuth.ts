@@ -1,7 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, hasSessionHint } from '../services/apiClient.ts'
 import { authApi } from '../services/authApi.ts'
-import type { LoginPayload, SignupPayload, User } from '../types/auth.ts'
+import type {
+  ChangePasswordPayload,
+  EmailChangeRequestPayload,
+  EmailChangeVerifyPayload,
+  LoginPayload,
+  SignupPayload,
+  UpdateProfilePayload,
+  User,
+  VerifyPasswordPayload,
+} from '../types/auth.ts'
 
 const ME_KEY = ['me']
 
@@ -42,5 +51,39 @@ export function useAuth() {
     onSettled: () => queryClient.setQueryData(ME_KEY, null),
   })
 
-  return { user: me.data ?? null, isCheckingSession: sessionHint && me.isPending, login, signup, logout }
+  const updateProfile = useMutation({
+    mutationFn: (payload: UpdateProfilePayload) => authApi.updateProfile(payload),
+    onSuccess: (user) => queryClient.setQueryData(ME_KEY, user),
+  })
+
+  const requestEmailChange = useMutation({
+    mutationFn: (payload: EmailChangeRequestPayload) => authApi.requestEmailChange(payload),
+  })
+
+  const verifyEmailChange = useMutation({
+    mutationFn: (payload: EmailChangeVerifyPayload) => authApi.verifyEmailChange(payload),
+    onSuccess: (user) => queryClient.setQueryData(ME_KEY, user),
+  })
+
+  const changePassword = useMutation({
+    mutationFn: (payload: ChangePasswordPayload) => authApi.changePassword(payload),
+    onSuccess: () => queryClient.setQueryData(ME_KEY, null),
+  })
+
+  const verifyPassword = useMutation({
+    mutationFn: (payload: VerifyPasswordPayload) => authApi.verifyPassword(payload),
+  })
+
+  return {
+    user: me.data ?? null,
+    isCheckingSession: sessionHint && me.isPending,
+    login,
+    signup,
+    logout,
+    updateProfile,
+    requestEmailChange,
+    verifyEmailChange,
+    changePassword,
+    verifyPassword,
+  }
 }

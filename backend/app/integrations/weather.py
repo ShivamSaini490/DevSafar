@@ -104,7 +104,7 @@ class WeatherProvider:
             params={
                 "key": key,
                 "q": destination,
-                "days": 3,
+                "days": 4,
                 "aqi": "no",
                 "alerts": "no",
             },
@@ -139,6 +139,43 @@ class WeatherProvider:
             ),
         )
 
+    async def weatherapi_history(
+        self,
+        *,
+        destination: str,
+        travel_date: date,
+    ) -> WeatherProviderResult:
+        if not self.settings.weather_configured:
+            raise ProviderFailure("request_error", "WeatherAPI is disabled or missing a key")
+        assert self.settings.weather_api_key is not None
+        key = self.settings.weather_api_key.get_secret_value()
+        response = await self.weatherapi_http.get_json(
+            provider=self.weatherapi_name,
+            url=f"{self.settings.weatherapi_base_url}/v1/history.json",
+            params={
+                "key": key,
+                "q": destination,
+                "dt": travel_date.isoformat(),
+            },
+            response_model=_WeatherApiResponse,
+            secret_values=(key,),
+        )
+        row = next(
+            (item for item in response.forecast.forecastday if item.date == travel_date),
+            None,
+        )
+        if row is None:
+            raise ProviderFailure("schema_mismatch", "WeatherAPI omitted requested history date")
+        return WeatherProviderResult(
+            source=self.weatherapi_name,
+            observed_at=utc_now(),
+            condition_key=_weatherapi_condition(row.day.condition.code),
+            temperature_min_c=row.day.mintemp_c,
+            temperature_max_c=row.day.maxtemp_c,
+            rain_chance_percent=row.day.daily_chance_of_rain,
+            precipitation_mm=row.day.totalprecip_mm,
+        )
+
     async def open_meteo_forecast(
         self,
         *,
@@ -156,7 +193,8 @@ class WeatherProvider:
                     "temperature_2m_max,temperature_2m_min,precipitation_sum,"
                     "precipitation_probability_max,weather_code"
                 ),
-                "forecast_days": 3,
+                "past_days": 1,
+                "forecast_days": 4,
                 "timezone": "auto",
             },
             response_model=_OpenMeteoResponse,

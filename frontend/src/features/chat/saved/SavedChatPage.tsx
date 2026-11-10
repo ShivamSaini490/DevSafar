@@ -2,6 +2,9 @@ import { ArrowLeft } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Logo } from '../../../components/common/Logo.tsx'
+import { AccountMenu } from '../../account/AccountMenu.tsx'
+import { ProfileDialog } from '../../account/ProfileDialog.tsx'
+import { useAuth } from '../../../hooks/useAuth.ts'
 import { ChatInput } from '../components/ChatInput.tsx'
 import { ChatMessages } from '../components/ChatMessages.tsx'
 import { ChatWelcome } from '../components/ChatWelcome.tsx'
@@ -11,6 +14,7 @@ import { SavedChatSidebar } from './SavedChatSidebar.tsx'
 
 export function SavedChatPage({ routeConversationId }: { routeConversationId?: string }) {
   const navigate = useNavigate()
+  const { user, logout } = useAuth()
   const {
     conversations,
     activeConversation,
@@ -22,15 +26,31 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
     needsSignIn,
     createConversation,
     deleteConversation,
+    clearAllConversations,
     send,
   } = useSavedChat(routeConversationId)
   const [draft, setDraft] = useState('')
+  const [showProfile, setShowProfile] = useState(false)
+  const [isClearing, setIsClearing] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const isEmpty = messages.length === 0 && !error
 
   function fillComposer(prompt: string) {
     setDraft(prompt)
     inputRef.current?.focus()
+  }
+
+  async function clearAllChats() {
+    if (!window.confirm('Clear all saved chats? This cannot be undone.')) return
+    setIsClearing(true)
+    try {
+      await clearAllConversations()
+      navigate('/chat', { replace: true })
+    } catch {
+      // The chat hook already exposes a user-facing error in the page.
+    } finally {
+      setIsClearing(false)
+    }
   }
 
   return (
@@ -42,11 +62,23 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
             <ArrowLeft className="size-4" aria-hidden="true" />
             Home
           </Link>
+          {user && (
+            <AccountMenu
+              user={user}
+              onProfile={() => setShowProfile(true)}
+              onClearAll={() => void clearAllChats()}
+              onLogout={() => logout.mutate(undefined, { onSettled: () => navigate('/', { replace: true }) })}
+              isClearing={isClearing}
+              isLoggingOut={logout.isPending}
+            />
+          )}
         </nav>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div className="mx-auto mt-6 grid w-full max-w-6xl flex-1 gap-6 lg:grid-cols-2 lg:items-stretch">
+      {showProfile && <ProfileDialog onClose={() => setShowProfile(false)} />}
+
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto grid w-full max-w-7xl items-start gap-6 px-4 py-6 lg:grid-cols-[18rem_minmax(0,1fr)] lg:px-8">
           <SavedChatSidebar
             conversations={conversations}
             activeConversationId={activeConversation?.id ?? null}
@@ -54,35 +86,40 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
             onDelete={(conversationId) => void deleteConversation(conversationId)}
             onSelect={(conversationId) => navigate(`/chat/${conversationId}`)}
           />
-          <div className="flex flex-col justify-center rounded-3xl bg-white p-6 sm:p-12">
-            {needsSignIn && (
-              <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
-                Sign in to open saved chats. <Link to="/login" className="font-medium text-teal hover:underline">Sign in</Link>
-              </p>
-            )}
-            {isLoading ? (
-              <p className="mt-2 text-lg text-muted">Loading saved chats…</p>
-            ) : isEmpty ? (
-              <ChatWelcome onPick={fillComposer} />
-            ) : (
-              <>
-                {isSending && <PlanningStageProgress progress={progress} />}
-                <ChatMessages messages={messages} isSending={isSending} error={error} onFillFollowup={fillComposer} />
-              </>
-            )}
-          </div>
+          <section className={`flex min-w-0 flex-col rounded-3xl bg-white px-1 sm:px-4 ${isEmpty ? 'min-h-[32rem] justify-center' : ''}`}>
+            <div className="mx-auto w-full max-w-4xl">
+              {needsSignIn && (
+                <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
+                  Sign in to open saved chats. <Link to="/login" className="font-medium text-teal hover:underline">Sign in</Link>
+                </p>
+              )}
+              {isLoading ? (
+                <p className="mt-2 text-lg text-muted">Loading saved chats…</p>
+              ) : isEmpty ? (
+                <ChatWelcome onPick={fillComposer} />
+              ) : (
+                <>
+                  {isSending && <PlanningStageProgress progress={progress} />}
+                  <ChatMessages messages={messages} isSending={isSending} error={error} onFillFollowup={fillComposer} />
+                </>
+              )}
+            </div>
+          </section>
         </div>
       </main>
 
-      <div className="shrink-0 border-t border-line">
-        <div className="mx-auto w-full max-w-3xl p-4">
-          <ChatInput
-            value={draft}
-            onChange={setDraft}
-            onSubmit={(text) => void send(text)}
-            disabled={isLoading || isSending || !activeConversation}
-            inputRef={inputRef}
-          />
+      <div className="shrink-0 border-t border-line bg-white">
+        <div className="mx-auto grid w-full max-w-7xl gap-6 px-4 py-4 lg:grid-cols-[18rem_minmax(0,1fr)] lg:px-8">
+          <div className="hidden lg:block" aria-hidden="true" />
+          <div className="mx-auto w-full max-w-4xl">
+            <ChatInput
+              value={draft}
+              onChange={setDraft}
+              onSubmit={(text) => void send(text)}
+              disabled={isLoading || isSending || !activeConversation}
+              inputRef={inputRef}
+            />
+          </div>
         </div>
       </div>
     </div>

@@ -21,13 +21,13 @@ export function SavedChatSidebar({
   onSelect,
 }: SavedChatSidebarProps) {
   return (
-    <aside className="hidden flex-col justify-center rounded-3xl bg-mint p-12 lg:flex">
-      <h2 className="font-display text-3xl font-bold tracking-tight text-ink-soft">Saved chats</h2>
-      <p className="mt-2 text-lg text-muted">Your account chats expire after 7 days.</p>
-      <Button type="button" onClick={onCreate}>New chat</Button>
-      <ul className="mt-8 flex max-w-xs flex-col gap-3">
+    <aside className="flex h-fit min-w-0 flex-col rounded-3xl bg-mint p-5 sm:p-6 lg:sticky lg:top-6 lg:max-h-[calc(100svh-10rem)] lg:overflow-y-auto">
+      <h2 className="font-display text-2xl font-bold tracking-tight text-ink-soft">Saved chats</h2>
+      <p className="mt-1 text-sm text-muted">Your account chats expire after 7 days.</p>
+      <Button type="button" className="mt-5 w-full" onClick={onCreate}>New chat</Button>
+      <ul className="mt-5 flex gap-3 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible">
         {conversations.map((conversation) => (
-          <li key={conversation.id} className="rounded-xl bg-white px-5 py-3 text-base text-ink-soft">
+          <li key={conversation.id} className="min-w-64 rounded-xl bg-white px-4 py-3 text-sm text-ink-soft lg:min-w-0">
             <button
               type="button"
               aria-current={conversation.id === activeConversationId ? 'page' : undefined}
@@ -36,10 +36,10 @@ export function SavedChatSidebar({
             >
               {conversation.title}
             </button>
-            <p className="mt-3 text-muted">Expires {expiryLabel(conversation.expires_at)}</p>
+            <p className="mt-2 text-xs text-muted">Expires {expiryLabel(conversation.expires_at)}</p>
             <button
               type="button"
-              className="font-medium text-teal hover:underline"
+              className="mt-1 font-medium text-teal hover:underline"
               onClick={() => onDelete(conversation.id)}
               aria-label={`Delete ${conversation.title}`}
             >

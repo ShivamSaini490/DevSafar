@@ -3,9 +3,16 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import AuthContext, get_auth_context, get_db_session, require_csrf
+from app.core.dependencies import (
+    AuthContext,
+    get_auth_context,
+    get_db_session,
+    get_redis_client,
+    require_csrf,
+)
 from app.schemas.conversation import (
     ConversationCreateRequest,
     ConversationResponse,
@@ -14,6 +21,26 @@ from app.schemas.conversation import (
 from app.services.conversation_service import ConversationService
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
+
+
+@router.delete("", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_all_conversations(
+    context: Annotated[AuthContext, Depends(require_csrf)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    redis: Annotated[Redis, Depends(get_redis_client)],
+) -> Response:
+    await ConversationService(db).delete_all(owner_id=context.user.id, redis=redis)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/clear-all", status_code=status.HTTP_204_NO_CONTENT)
+async def clear_all_conversations(
+    context: Annotated[AuthContext, Depends(require_csrf)],
+    db: Annotated[AsyncSession, Depends(get_db_session)],
+    redis: Annotated[Redis, Depends(get_redis_client)],
+) -> Response:
+    await ConversationService(db).delete_all(owner_id=context.user.id, redis=redis)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("", response_model=ConversationResponse, status_code=status.HTTP_201_CREATED)

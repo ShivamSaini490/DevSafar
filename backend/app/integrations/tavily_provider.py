@@ -166,9 +166,11 @@ class TavilyAttractionsProvider:
                     attractions.extend(cached)
                     continue
                 if await self._negative_cache_hit(destination):
+                    self.degradation_reason = "no_results"
                     attractions.append(self._fallback(destination))
                     continue
                 if searches_used >= self.settings.tavily_max_searches_per_trip:
+                    self.degradation_reason = "quota_exhausted"
                     attractions.append(self._fallback(destination))
                     continue
 
@@ -176,11 +178,14 @@ class TavilyAttractionsProvider:
                 payload, search_calls = await self._search(destination)
                 counts.tavily_searches += search_calls
                 if payload is None:
+                    if self.degradation_reason == "ok":
+                        self.degradation_reason = "no_results"
                     await self._write_negative_cache(destination)
                     attractions.append(self._fallback(destination))
                     continue
                 snippets = self._prepare_snippets(payload)
                 if not snippets:
+                    self.degradation_reason = "no_results"
                     await self._write_negative_cache(destination)
                     attractions.append(self._fallback(destination))
                     continue
@@ -193,9 +198,12 @@ class TavilyAttractionsProvider:
                 except AttractionExtractionFailure as exc:
                     counts.groq_calls += exc.external_calls
                     if exc.error_type == "GroqDailyBudgetExhausted":
+                        self.degradation_reason = "quota_exhausted"
                         self.degradation_warnings.append(
                             "Attraction extraction is temporarily limited by the Groq daily budget."
                         )
+                    else:
+                        self.degradation_reason = "provider_error"
                     await self._write_negative_cache(destination)
                     attractions.append(self._fallback(destination))
                     continue
@@ -208,6 +216,7 @@ class TavilyAttractionsProvider:
                             "error_type": type(exc).__name__,
                         },
                     )
+                    self.degradation_reason = "provider_error"
                     await self._write_negative_cache(destination)
                     attractions.append(self._fallback(destination))
                     continue
@@ -217,6 +226,7 @@ class TavilyAttractionsProvider:
                     snippets,
                 )
                 if not grounded:
+                    self.degradation_reason = "no_results"
                     await self._write_negative_cache(destination)
                     attractions.append(self._fallback(destination))
                     continue

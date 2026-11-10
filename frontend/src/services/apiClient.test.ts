@@ -68,6 +68,23 @@ describe('apiClient', () => {
     expect(error.message).toBe('Email is already registered.')
   })
 
+  it('uses a route-specific message instead of a saved-chat message', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(404, { error: { code: 'not_found', message: 'Not Found' } }),
+    )
+
+    await expect(
+      apiRequest('/api/v1/users/me/verify-password', {
+        method: 'POST',
+        body: { current_password: 'placeholder' },
+        notFoundMessage: 'Password verification is unavailable.',
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Password verification is unavailable.',
+    })
+  })
+
   it('reads Retry-After and includes the wait in rate-limit errors', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(

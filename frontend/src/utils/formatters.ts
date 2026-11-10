@@ -116,3 +116,26 @@ export function priceStatusLabel(status: PriceStatus): string {
 export function priceTypeLabel(value: PriceType): string {
   return value === 'live_quote' ? 'live_quote' : value
 }
+
+export function formatWeatherTemperature(
+  minimum: string | null | undefined,
+  maximum: string | null | undefined,
+  unavailable = 'Not provided',
+): string {
+  if (minimum == null && maximum == null) return unavailable
+  if (minimum == null) return `${maximum}°C`
+  if (maximum == null || minimum === maximum) return `${minimum}°C`
+  return `${minimum}–${maximum}°C`
+}
+
+export function formatWeatherRain(
+  chance: number | null | undefined,
+  precipitation: string | null | undefined,
+  unavailable = 'Not provided',
+): string {
+  const parts = [
+    chance == null ? null : `${chance}%`,
+    precipitation == null ? null : `${precipitation} mm`,
+  ].filter((value): value is string => value !== null)
+  return parts.length ? parts.join(' · ') : unavailable
+}

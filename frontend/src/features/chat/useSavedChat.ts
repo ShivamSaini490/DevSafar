@@ -10,26 +10,61 @@ import {
 } from '../../types/chat.ts'
 import type { TripResponse } from '../../types/trip.ts'
 
-interface InitialSavedChatState {
+export interface InitialSavedChatState {
   conversations: Conversation[]
   active: Conversation
   messages: ChatMessage[]
 }
 
-async function loadInitialSavedChat(routeConversationId?: string): Promise<InitialSavedChatState> {
-  let conversations = await conversationsApi.list()
-  let active: Conversation
-  if (routeConversationId) {
-    active = await conversationsApi.get(routeConversationId)
-    if (!conversations.some((conversation) => conversation.id === active.id)) conversations = [active, ...conversations]
-  } else if (conversations[0]) {
-    active = conversations[0]
-  } else {
-    active = await conversationsApi.create()
-    conversations = [active]
+export interface SavedChatDependencies {
+  conversations: Pick<typeof conversationsApi, 'create' | 'get' | 'list'>
+  messages: Pick<typeof messagesApi, 'list'>
+}
+
+const SAVED_CHAT_DEPENDENCIES: SavedChatDependencies = {
+  conversations: conversationsApi,
+  messages: messagesApi,
+}
+
+function isMissingConversation(error: unknown): boolean {
+  return error instanceof ApiError
+    && error.status === 404
+    && error.code === 'conversation_not_found'
+}
+
+async function loadDefaultConversation(
+  conversations: Conversation[],
+  dependencies: SavedChatDependencies,
+): Promise<InitialSavedChatState> {
+  const active = conversations[0] ?? await dependencies.conversations.create()
+  const normalized = conversations.some((conversation) => conversation.id === active.id)
+    ? conversations
+    : [active, ...conversations]
+  const messages = await dependencies.messages.list(active.id)
+  return { conversations: normalized, active, messages }
+}
+
+export async function loadInitialSavedChat(
+  routeConversationId?: string,
+  dependencies: SavedChatDependencies = SAVED_CHAT_DEPENDENCIES,
+): Promise<InitialSavedChatState> {
+  let conversations = await dependencies.conversations.list()
+  if (!routeConversationId) return loadDefaultConversation(conversations, dependencies)
+
+  try {
+    const active = await dependencies.conversations.get(routeConversationId)
+    if (!conversations.some((conversation) => conversation.id === active.id)) {
+      conversations = [active, ...conversations]
+    }
+    const messages = await dependencies.messages.list(active.id)
+    return { conversations, active, messages }
+  } catch (error) {
+    if (!isMissingConversation(error)) throw error
+    // A saved/expired route can remain in browser history after login. Refresh the
+    // owned list and open a valid conversation instead of trapping the user on 404.
+    conversations = await dependencies.conversations.list()
+    return loadDefaultConversation(conversations, dependencies)
   }
-  const messages = await messagesApi.list(active.id)
-  return { conversations, active, messages }
 }
 
 function attachTrip(messages: ChatMessage[], trip: TripResponse): ChatMessage[] {
@@ -42,6 +77,7 @@ function attachTrip(messages: ChatMessage[], trip: TripResponse): ChatMessage[] 
         conversation_id: '',
         role: 'assistant',
         content: trip.status === 'needs_clarification' ? 'I need a few more trip details.' : 'Your trip plan is ready.',
+        language: trip.language ?? trip.requirements.language ?? 'en',
         created_at: new Date().toISOString(),
         trip,
       },
@@ -146,6 +182,22 @@ export function useSavedChat(routeConversationId?: string) {
     }
   }, [activeConversation, conversations, createConversation, selectConversation])
 
+  const clearAllConversations = useCallback(async () => {
+    activeRequest.current?.abort()
+    setError(null)
+    try {
+      await conversationsApi.clearAll()
+      setConversations([])
+      setActiveConversation(null)
+      setMessages([])
+      setProgress(INITIAL_PLANNING_PROGRESS)
+    } catch (caught) {
+      setNeedsSignIn(caught instanceof ApiError && caught.status === 401)
+      setError(errorMessage(caught))
+      throw caught
+    }
+  }, [])
+
   const send = useCallback(async (content: string) => {
     if (!activeConversation || isSending) return
     const controller = new AbortController()
@@ -199,6 +251,7 @@ export function useSavedChat(routeConversationId?: string) {
     selectConversation,
     createConversation,
     deleteConversation,
+    clearAllConversations,
     send,
   }
 }

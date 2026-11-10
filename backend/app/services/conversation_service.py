@@ -1,6 +1,8 @@
 
+import hashlib
 from uuid import UUID
 
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import SAVED_CONVERSATION_TTL
@@ -8,6 +10,11 @@ from app.core.exceptions import AppError
 from app.core.security import utc_now
 from app.models.conversation import Conversation
 from app.repositories.conversation_repository import ConversationRepository
+
+
+def _planning_stream_keys(trip_id: UUID) -> tuple[str, str]:
+    digest = hashlib.sha256(str(trip_id).encode()).hexdigest()
+    return f"planning:stream:{digest}", f"planning:metadata:{digest}"
 
 
 class ConversationService:
@@ -67,3 +74,17 @@ class ConversationService:
         )
         await self.conversations.delete(conversation)
         await self.db.commit()
+
+    async def delete_all(self, *, owner_id: UUID, redis: Redis) -> None:
+        conversation_ids, trip_ids = await self.conversations.list_ids_for_owner(owner_id)
+        if not conversation_ids:
+            return
+        await self.conversations.delete_all_for_owner(owner_id)
+        await self.db.commit()
+        keys = [
+            key
+            for trip_id in trip_ids
+            for key in _planning_stream_keys(trip_id)
+        ]
+        if keys:
+            await redis.delete(*keys)

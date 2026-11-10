@@ -10,11 +10,11 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss()],
     server: {
-      // The backend has no CORS middleware. Proxying keeps the browser on one
-      // origin, so HttpOnly auth cookies and the CSRF cookie work in development.
+      // Keep the browser on one origin so HttpOnly auth cookies and the CSRF
+      // cookie work in development. Ports 8000 and 8010 are used by stale local apps.
       proxy: {
         '/api': {
-          target: env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:8000',
+          target: env.VITE_DEV_PROXY_TARGET || 'http://127.0.0.1:8011',
           changeOrigin: true,
         },
       },

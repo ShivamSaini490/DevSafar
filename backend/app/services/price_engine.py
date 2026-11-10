@@ -921,9 +921,10 @@ class PriceEngine:
             destination: str, travel_date: date
         ) -> tuple[WeatherForecast, list[str], str | None]:
             now = self.now_provider()
+            today = now.astimezone(INDIA_TIME_ZONE).date()
             tried = ["redis_cache"]
-            days_ahead = (travel_date - now.date()).days
-            if days_ahead < 0 or days_ahead > 2:
+            days_ahead = (travel_date - today).days
+            if days_ahead < -1 or days_ahead > 3:
                 tried.append("live_empty:no_results")
                 return (
                     _unavailable_weather(
@@ -948,10 +949,16 @@ class PriceEngine:
             if self.weather is not None and self.settings.weather_configured:
                 tried.append("WeatherAPI")
                 try:
-                    result = await self.weather.weatherapi_forecast(
-                        destination=destination,
-                        travel_date=travel_date,
-                    )
+                    if days_ahead == -1:
+                        result = await self.weather.weatherapi_history(
+                            destination=destination,
+                            travel_date=travel_date,
+                        )
+                    else:
+                        result = await self.weather.weatherapi_forecast(
+                            destination=destination,
+                            travel_date=travel_date,
+                        )
                 except ProviderFailure as exc:
                     failure = exc.code
                 else:
@@ -988,7 +995,7 @@ class PriceEngine:
                             ttl=self.settings.weather_cache_ttl_seconds,
                         )
                         return row, tried, None
-            if travel_date == now.date():
+            if travel_date == today:
                 snapshot = await self._read_cache(_weather_current_cache_key(destination))
                 stale = _stale_weather_from_cache(
                     snapshot,
@@ -1010,10 +1017,13 @@ class PriceEngine:
                 None,
             )
 
+        today = self.now_provider().astimezone(INDIA_TIME_ZONE).date()
+        report_dates = _weather_report_dates(requirements, today=today)
         rows = await asyncio.gather(
             *(
-                resolve(destination, requirements.start_date + timedelta(days=index))
-                for index, destination in enumerate(requirements.destinations)
+                resolve(destination, report_date)
+                for destination in requirements.destinations
+                for report_date in report_dates
             )
         )
         return (
@@ -1021,7 +1031,6 @@ class PriceEngine:
             [item for row in rows for item in row[1]],
             [row[2] for row in rows if row[2]],
         )
-
     async def _enrich_hotels(
         self,
         *,
@@ -1649,6 +1658,19 @@ class PriceEngine:
                 ),
             }
         )
+
+
+def _weather_report_dates(requirements: TripRequirements, *, today: date) -> list[date]:
+    if requirements.start_date is None:
+        return []
+    if requirements.end_date is not None:
+        trip_days = max(1, (requirements.end_date - requirements.start_date).days + 1)
+    elif requirements.stay_nights is not None:
+        trip_days = max(1, requirements.stay_nights + 1)
+    else:
+        trip_days = 1
+    offsets = (-1, 0, 1) if trip_days == 1 else (0, 1, 2) if trip_days == 2 else (1, 2, 3)
+    return [today + timedelta(days=offset) for offset in offsets]
 
 
 def _price_leg_dates(requirements: TripRequirements, leg_count: int) -> list[date]:

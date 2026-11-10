@@ -32,6 +32,8 @@ export type DataSourceReason =
   | 'quota_exhausted'
   | 'timeout'
   | 'provider_error'
+  | 'auth_failed'
+  | 'no_results'
   | 'no_document_for_destination'
   | 'circuit_open'
 
@@ -53,29 +55,43 @@ export type NoticeCode =
   | 'rough_estimate'
   | 'availability_caveat'
   | 'traffic_caveat'
+  | 'road_cost_caveat'
+  | 'road_overnight_stop'
+  | 'road_late_arrival'
+  | 'schedule_shifted'
+  | 'live_search_quota'
+  | 'attraction_search_quota'
+  | 'attraction_extraction_quota'
+  | 'no_estimable_mode'
+  | 'provider_data_invalid'
+  | 'planning_caveat'
   | 'no_return_deadline'
   | 'unknown_prices'
   | 'deadline_missed'
   | 'budget_exceeded'
   | 'infeasible'
   | 'requested_mode_unavailable'
+  | 'train_numbers_needed'
+  | 'weather_too_far'
+  | 'weather_stale'
+  | 'unofficial_bus_source'
   | 'other_travel_option'
 
 export interface PriceQuote {
   amount: DecimalString | null
-  amount_min?: DecimalString | null
-  amount_max?: DecimalString | null
+  amount_min: DecimalString | null
+  amount_max: DecimalString | null
   currency: Currency
   price_type: PriceType
   source: string
   fetched_at: IsoDateTime
-  status?: PriceStatus
-  provider?: string
-  observed_at?: IsoDateTime | null
-  price_unit?: string
-  sample_count?: number | null
-  bookable?: false
-  note?: string | null
+  status: PriceStatus
+  provider: string
+  observed_at: IsoDateTime
+  price_unit: string
+  sample_count: number | null
+  bookable: false
+  note: string | null
 }
 
 export interface TripRequirements {
@@ -86,13 +102,13 @@ export interface TripRequirements {
   travelers: number
   budget: DecimalString | null
   return_deadline: IsoDateTime | null
-  return_to_origin?: boolean | null
-  trip_type?: TripType
-  trip_type_reason?: TripTypeReason
-  language?: Language
-  preferred_modes?: TravelMode[]
-  priority?: TravelPriority | null
-  stay_nights?: number | null
+  return_to_origin: boolean | null
+  trip_type: TripType
+  trip_type_reason: TripTypeReason
+  language: Language
+  preferred_modes: TravelMode[]
+  priority: TravelPriority | null
+  stay_nights: number | null
   preferences: string[]
   ambiguities: string[]
 }
@@ -124,15 +140,15 @@ export interface RouteLeg {
   destination: string
   mode: TransportMode
   duration_minutes: number | null
-  duration_minutes_min?: number | null
-  duration_minutes_max?: number | null
+  duration_minutes_min: number | null
+  duration_minutes_max: number | null
   duration_source: string | null
-  travel_date?: IsoDate | null
-  time_source?: TimeSource | null
-  airline?: string | null
-  stops?: number | null
+  travel_date: IsoDate | null
+  time_source: TimeSource | null
+  airline: string | null
+  stops: number | null
   distance_km: DecimalString | null
-  great_circle_distance_km?: DecimalString | null
+  great_circle_distance_km: DecimalString | null
   departure_at: IsoDateTime | null
   arrival_at: IsoDateTime | null
   overnight_stops: number
@@ -146,19 +162,45 @@ export interface TransportOption {
   mode: TransportMode
   provider: string
   duration_minutes: number | null
-  duration_minutes_min?: number | null
-  duration_minutes_max?: number | null
-  travel_date?: IsoDate | null
-  departure_at?: IsoDateTime | null
-  arrival_at?: IsoDateTime | null
-  time_source?: TimeSource | null
-  airline?: string | null
-  stops?: number | null
+  duration_minutes_min: number | null
+  duration_minutes_max: number | null
+  travel_date: IsoDate | null
+  departure_at: IsoDateTime | null
+  arrival_at: IsoDateTime | null
+  time_source: TimeSource | null
+  airline: string | null
+  train_number: string | null
+  train_name: string | null
+  travel_class: string | null
+  quota_code: string | null
+  operator: string | null
+  service_name: string | null
+  service_type: string | null
+  seat_status: string | null
+  seat_count: number | null
+  stops: number | null
   distance_km: DecimalString | null
   price: PriceQuote
-  availability: 'listed_in_search' | 'unavailable' | 'unknown' | 'available'
-  note?: string | null
-  alternatives?: FlightSearchAlternative[]
+  availability: 'listed_in_search' | 'unavailable' | 'unknown'
+  note: string | null
+  alternatives: FlightSearchAlternative[]
+  service_alternatives: SurfaceSearchAlternative[]
+}
+
+export interface SurfaceSearchAlternative {
+  provider: string
+  amount: DecimalString | null
+  train_number: string | null
+  train_name: string | null
+  operator: string | null
+  service_name: string | null
+  service_type: string | null
+  duration_minutes: number | null
+  departure_time: string | null
+  arrival_time: string | null
+  seat_status: string | null
+  seat_count: number | null
+  note: string
 }
 
 export interface HotelOption {
@@ -168,12 +210,12 @@ export interface HotelOption {
   check_out: IsoDate
   nightly_price: PriceQuote
   total_price: PriceQuote
-  availability: 'listed_in_search' | 'unavailable' | 'unknown' | 'available'
-  tier?: 'budget' | 'standard' | 'comfort' | null
-  tier_method?: 'price_percentile' | 'ranked_price_fallback' | null
-  tier_percentile?: number | null
-  property_type?: string | null
-  note?: string | null
+  availability: 'listed_in_search' | 'unavailable' | 'unknown'
+  tier: 'budget' | 'standard' | 'comfort' | null
+  tier_method: 'price_percentile' | 'ranked_price_fallback' | null
+  tier_percentile: number | null
+  property_type: string | null
+  note: string | null
 }
 
 export type AttractionCategory =
@@ -232,34 +274,34 @@ export interface ItineraryDay {
 export interface BudgetCategory {
   name: string
   amount: DecimalString | null
-  amount_min?: DecimalString | null
-  amount_max?: DecimalString | null
+  amount_min: DecimalString | null
+  amount_max: DecimalString | null
   price_type: PriceType
   source: string
   fetched_at: IsoDateTime
-  status?: PriceStatus
-  provider?: string
-  observed_at?: IsoDateTime | null
-  price_unit?: string
-  sample_count?: number | null
-  bookable?: false
-  note?: string | null
+  status: PriceStatus
+  provider: string
+  observed_at: IsoDateTime | null
+  price_unit: string
+  sample_count: number | null
+  bookable: false
+  note: string | null
 }
 
 export interface BudgetBreakdown {
   currency: Currency
   total_estimated: DecimalString | null
-  estimated_total_min?: DecimalString | null
-  estimated_total_max?: DecimalString | null
+  estimated_total_min: DecimalString | null
+  estimated_total_max: DecimalString | null
   known_subtotal: DecimalString
   unknown_categories: string[]
-  omitted_categories?: string[]
-  live_based_total?: DecimalString | null
-  live_based_total_min?: DecimalString | null
-  live_based_total_max?: DecimalString | null
-  estimate_based_total_min?: DecimalString | null
-  estimate_based_total_max?: DecimalString | null
-  mixed_confidence?: boolean
+  omitted_categories: string[]
+  live_based_total: DecimalString | null
+  live_based_total_min: DecimalString | null
+  live_based_total_max: DecimalString | null
+  estimate_based_total_min: DecimalString | null
+  estimate_based_total_max: DecimalString | null
+  mixed_confidence: boolean
   price_type: PriceType
   categories: BudgetCategory[]
 }
@@ -270,10 +312,10 @@ export interface DataSource {
   fetched_at: IsoDateTime
   updated_at?: IsoDate
   status: 'ok' | 'degraded'
-  reason?: DataSourceReason
-  reason_text?: string | null
-  providers_tried?: string[]
-  note?: string | null
+  reason: DataSourceReason
+  reason_text: string | null
+  providers_tried: string[]
+  note: string | null
 }
 
 export interface DestinationTip {
@@ -312,18 +354,32 @@ export interface ModeComparison {
   mixed_confidence: boolean
 }
 
+export interface WeatherForecast {
+  destination: string
+  date: IsoDate
+  summary: string
+  temperature_min_c: DecimalString | null
+  temperature_max_c: DecimalString | null
+  rain_chance_percent: number | null
+  precipitation_mm: DecimalString | null
+  source: string
+  observed_at: IsoDateTime
+  status: 'live_search_result' | 'unavailable' | 'stale_snapshot'
+  note: string | null
+}
+
 export interface TripResponse {
   trip_id: string
   status: TripStatus
   requirements: TripRequirements
-  trip_type?: TripType
-  trip_type_reason?: TripTypeReason
-  language?: Language
+  trip_type: TripType
+  trip_type_reason: TripTypeReason
+  language: Language
   feasible: boolean | null
-  notices?: Notice[]
+  notices: Notice[]
   warnings: string[]
-  assumptions?: string[]
-  suggested_followups?: string[]
+  assumptions: string[]
+  suggested_followups: string[]
   route_legs: RouteLeg[]
   transport_options: TransportOption[]
   hotels: HotelOption[]
@@ -331,7 +387,8 @@ export interface TripResponse {
   itinerary_days: ItineraryDay[]
   budget: BudgetBreakdown
   data_sources: DataSource[]
-  destination_tips?: DestinationTip[]
+  destination_tips: DestinationTip[]
   booking_links: BookingLink[]
-  mode_comparison?: ModeComparison[]
+  mode_comparison: ModeComparison[]
+  weather: WeatherForecast[]
 }

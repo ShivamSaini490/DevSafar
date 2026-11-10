@@ -214,3 +214,25 @@ async def test_account_deletion_cascades_conversations_and_messages(
     assert await db_session.scalar(select(func.count(Message.id))) == 0
     assert await db_session.scalar(select(func.count(Trip.id))) == 0
     assert await db_session.scalar(select(func.count(Itinerary.id))) == 0
+
+
+@pytest.mark.asyncio
+async def test_clear_all_chats_deletes_only_the_signed_in_users_history(
+    client: AsyncClient,
+    valid_signup: dict[str, str],
+) -> None:
+    await _signup_and_login(client, valid_signup)
+    headers = _csrf_headers(client)
+    for title in ("First trip", "Second trip"):
+        created = await client.post(
+            "/api/v1/conversations", json={"title": title}, headers=headers
+        )
+        assert created.status_code == 201
+    assert len((await client.get("/api/v1/conversations")).json()) == 2
+
+    cleared = await client.post("/api/v1/conversations/clear-all", headers=headers)
+    assert cleared.status_code == 204, cleared.text
+    assert (await client.get("/api/v1/conversations")).json() == []
+
+    cleared_again = await client.post("/api/v1/conversations/clear-all", headers=headers)
+    assert cleared_again.status_code == 204

@@ -17,8 +17,9 @@ class UserResponse(BaseModel):
 
 
 class UserUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str | None = Field(default=None, min_length=1, max_length=100)
-    email: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -30,10 +31,25 @@ class UserUpdateRequest(BaseModel):
             raise ValueError("Name cannot be blank")
         return cleaned
 
-    @field_validator("email")
+
+class EmailChangeRequest(BaseModel):
+    new_email: str
+    current_password: str
+
+    @field_validator("new_email")
     @classmethod
-    def clean_email(cls, value: str | None) -> str | None:
-        return normalize_email(value) if value is not None else None
+    def clean_email(cls, value: str) -> str:
+        return normalize_email(value)
+
+
+class EmailChangeVerifyRequest(BaseModel):
+    new_email: str
+    code: str = Field(pattern=r"^\d{6}$")
+
+    @field_validator("new_email")
+    @classmethod
+    def clean_email(cls, value: str) -> str:
+        return normalize_email(value)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -51,6 +67,10 @@ class ChangePasswordRequest(BaseModel):
         if self.new_password != self.confirm_password:
             raise ValueError("Passwords do not match")
         return self
+
+
+class VerifyPasswordRequest(BaseModel):
+    current_password: str
 
 
 class DeleteAccountRequest(BaseModel):

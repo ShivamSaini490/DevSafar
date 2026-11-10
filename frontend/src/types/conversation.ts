@@ -1,4 +1,4 @@
-import type { TripResponse } from './trip.ts'
+import type { Language, TripResponse } from './trip.ts'
 
 export interface Conversation {
   id: string
@@ -13,6 +13,7 @@ export interface ChatMessage {
   conversation_id: string
   role: 'user' | 'assistant'
   content: string
+  language: Language | null
   created_at: string
   trip?: TripResponse
 }

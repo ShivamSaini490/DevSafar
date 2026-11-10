@@ -1,5 +1,5 @@
 import type { ChatMessage } from './conversation.ts'
-import type { TripResponse, TripStatus } from './trip.ts'
+import type { Language, TripResponse, TripStatus } from './trip.ts'
 
 export type { TripStatus }
 
@@ -19,6 +19,7 @@ export interface TemporaryChatRequest {
 
 export interface TemporaryChatResponse {
   assistant_message: string
+  language: Language
   temp_token: string | null
   context_message_count: number
   expires_in_seconds: number
@@ -30,6 +31,7 @@ export type ProgressStatus = 'pending' | 'started' | 'completed' | 'degraded'
 export type PlanningProgress = Record<ProgressStage, ProgressStatus>
 
 export interface PlannerMessage extends Pick<ChatMessage, 'id' | 'role' | 'content'> {
+  language?: Language | null
   trip?: TripResponse
 }
 

@@ -1,11 +1,9 @@
 import type { ReactNode } from 'react'
 import type {
+  BookingLink,
   BudgetCategory,
-  ModeComparison,
   NoticeSeverity,
   PriceQuote,
-  TransportOption,
-  TravelMode,
   TripResponse,
 } from '../../types/trip.ts'
 import {
@@ -14,8 +12,9 @@ import {
   formatIndiaTime,
   formatMoney,
   formatPrice,
+  formatWeatherRain,
+  formatWeatherTemperature,
   priceStatusLabel,
-  priceTypeLabel,
   resolvePriceStatus,
 } from '../../utils/formatters.ts'
 import { labelsFor } from '../../utils/labels.ts'
@@ -23,13 +22,14 @@ import { safeHttpsUrl } from '../../utils/linkSafety.ts'
 import {
   attractionDisplay,
   groupNotices,
+  hotelBookingLinks,
   NOTICE_SEVERITIES,
-  safeBookingGroups,
+  orderedTransportGroups,
+  supplementalBudgetCategories,
+  transportBookingLinks,
   tripLanguage,
   tripType,
 } from '../../utils/tripResult.ts'
-
-const MODES: TravelMode[] = ['road', 'train', 'bus', 'flight']
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -50,7 +50,7 @@ function ExternalLink({ href, children }: { href: string | null | undefined; chi
   )
 }
 
-function StatusBadge({ quote }: { quote: Pick<PriceQuote, 'price_type' | 'source'> & Partial<PriceQuote> }) {
+function StatusBadge({ quote }: { quote: Pick<PriceQuote, 'price_type' | 'source'> & { status?: PriceQuote['status'] } }) {
   const status = resolvePriceStatus(quote.status, quote.price_type, quote.source)
   const classes = status === 'live_search_result'
     ? 'bg-mint text-teal-deep'
@@ -71,47 +71,67 @@ function Price({ quote, unavailable }: { quote: PriceQuote; unavailable: string 
   )
 }
 
-function comparisonNotes(comparison: ModeComparison): string[] {
-  return [...new Set([
-    comparison.transport_price.note,
-    comparison.total_price.note,
-    ...comparison.notes,
-  ].filter((item): item is string => Boolean(item)))]
+function PlainPrice({ quote, unavailable }: { quote: PriceQuote; unavailable: string }) {
+  return <>{formatPrice(quote, unavailable)}</>
 }
 
-function ModeComparisons({ trip }: { trip: TripResponse }) {
+function providerInitials(provider: string): string {
+  const words = provider.trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return '↗'
+  return words.slice(0, 2).map((word) => word[0]).join('').toLocaleUpperCase()
+}
+
+function providerFavicon(url: string): string | null {
+  try {
+    return new URL('/favicon.ico', url).toString()
+  } catch {
+    return null
+  }
+}
+
+function BookingButtons({ links, trip }: { links: BookingLink[]; trip: TripResponse }) {
   const labels = labelsFor(tripLanguage(trip))
-  const byMode = new Map((trip.mode_comparison ?? []).map((item) => [item.mode, item]))
+  if (links.length === 0) return <span className="text-muted">{labels.unavailable}</span>
   return (
-    <Section title={labels.modeComparison}>
-      <div className="grid gap-3 sm:grid-cols-2">
-        {MODES.map((mode) => {
-          const comparison = byMode.get(mode)
-          return (
-            <article key={mode} className="rounded-xl bg-paper p-3 text-sm">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p className="font-semibold capitalize">{mode}</p>
-                {comparison?.recommended && <span className="rounded-full px-3 py-1 text-sm font-semibold bg-mint text-teal-deep">{labels.recommended}</span>}
-              </div>
-              {comparison ? (
-                <div className="mt-2 space-y-2">
-                  <p><span className="text-muted">{labels.duration}:</span> {formatDurationRange(comparison.duration_minutes_min, comparison.duration_minutes_max)}</p>
-                  <p><span className="text-muted">{labels.totalPrice}:</span> <Price quote={comparison.total_price} unavailable={labels.unavailable} /></p>
-                  <p className="text-muted">{comparison.meets_deadline_estimate === true ? labels.meetsDeadline : comparison.meets_deadline_estimate === false ? labels.missesDeadline : labels.deadlineNotChecked}</p>
-                  {comparisonNotes(comparison).map((note) => <p key={note} className="text-xs text-muted">{note}</p>)}
-                </div>
-              ) : (
-                <div className="mt-2 space-y-2">
-                  <p className="text-muted">{labels.duration}: {labels.notProvided}</p>
-                  <p>{labels.price}: {labels.unavailable}</p>
-                </div>
-              )}
-            </article>
-          )
-        })}
-      </div>
-    </Section>
+    <span className="flex flex-wrap gap-2">
+      {links.map((link) => {
+        const safe = safeHttpsUrl(link.url)
+        if (!safe) return null
+        const favicon = providerFavicon(safe)
+        return (
+          <a
+            key={`${link.provider}-${link.mode}-${safe}`}
+            href={safe}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`${labels.bookNow}: ${link.provider}`}
+            className="inline-flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2 font-medium text-teal hover:border-teal"
+          >
+            <span className="relative grid size-7 shrink-0 place-items-center overflow-hidden rounded-lg bg-mint text-xs font-bold text-teal-deep">
+              {providerInitials(link.provider)}
+              {favicon && <img src={favicon} alt="" className="absolute inset-0 size-full bg-white object-contain" onError={(event) => event.currentTarget.remove()} />}
+            </span>
+            {link.provider}
+          </a>
+        )
+      })}
+    </span>
   )
+}
+
+function WeatherStatusBadge({ status, trip }: { status: 'live_search_result' | 'unavailable' | 'stale_snapshot'; trip: TripResponse }) {
+  const labels = labelsFor(tripLanguage(trip))
+  const classes = status === 'live_search_result'
+    ? 'bg-mint text-teal-deep'
+    : status === 'unavailable'
+      ? 'bg-red-50 text-red-800'
+      : 'bg-amber/20 text-ink-soft'
+  const text = status === 'live_search_result'
+    ? labels.weatherLive
+    : status === 'unavailable'
+      ? labels.weatherUnavailable
+      : labels.weatherStale
+  return <span className={`rounded-full px-3 py-1 text-sm font-semibold ${classes}`}>{text}</span>
 }
 
 function NoticeGroup({ title, items, severity }: { title: string; items: string[]; severity: NoticeSeverity }) {
@@ -154,26 +174,36 @@ function Notices({ trip }: { trip: TripResponse }) {
   )
 }
 
-function availabilityLabel(value: TransportOption['availability'], trip: TripResponse): string {
+function DailyCosts({ trip }: { trip: TripResponse }) {
   const labels = labelsFor(tripLanguage(trip))
-  if (value === 'listed_in_search' || value === 'available') return labels.listedInSearch
-  if (value === 'unavailable') return labels.unavailable
-  return labels.availabilityNotProvided
+  const budget = trip.budget
+  const categories = supplementalBudgetCategories(budget.categories)
+  const food = categories.find((category) => category.name.trim().toLocaleLowerCase() === 'food')
+  const hasDailyFood = food?.price_unit.toLocaleLowerCase().includes('day') === true
+  return (
+    <Section title={labels.dailyCosts}>
+      {food && !hasDailyFood && <p className="mb-3 text-sm text-muted">{labels.foodPerDay}: {labels.notProvided}</p>}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-lg text-left text-sm">
+          <thead><tr className="border-b border-line text-muted"><th className="py-2 pr-3">{labels.category}</th><th className="py-2 pr-3">{labels.amount}</th><th className="py-2 pr-3">{labels.status}</th><th className="py-2">{labels.source}</th></tr></thead>
+          <tbody>
+            {categories.map((category: BudgetCategory) => (
+              <tr key={category.name} className="border-b border-line/70">
+                <td className="py-2 pr-3 font-medium">{category.name.toLocaleLowerCase() === 'food' && !hasDailyFood ? labels.foodTotal : category.name}</td>
+                <td className="py-2 pr-3">{formatPrice({ ...category, currency: budget.currency }, labels.unavailable)}</td>
+                <td className="py-2 pr-3"><StatusBadge quote={{ price_type: category.price_type, source: category.source, status: category.status }} /></td>
+                <td className="py-2 text-muted">{category.provider ?? category.source}{category.price_unit ? ` · ${category.price_unit}` : ''}{category.note && <span className="mt-1 block text-xs text-muted">{category.note}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {categories.length === 0 && <p className="text-sm text-muted">{labels.noBudgetCategories}</p>}
+    </Section>
+  )
 }
 
-function transportGroups(trip: TripResponse) {
-  const groups = new Map<string, { origin: string; destination: string; options: TransportOption[] }>()
-  for (const leg of trip.route_legs) groups.set(`${leg.origin}\u0000${leg.destination}`, { origin: leg.origin, destination: leg.destination, options: [] })
-  for (const option of trip.transport_options) {
-    const key = `${option.origin}\u0000${option.destination}`
-    const group = groups.get(key) ?? { origin: option.origin, destination: option.destination, options: [] }
-    group.options.push(option)
-    groups.set(key, group)
-  }
-  return [...groups.entries()].filter(([, group]) => group.options.length > 0)
-}
-
-function Budget({ trip }: { trip: TripResponse }) {
+function TripTotal({ trip }: { trip: TripResponse }) {
   const labels = labelsFor(tripLanguage(trip))
   const budget = trip.budget
   const combined = formatPrice({ amount: budget.total_estimated, amount_min: budget.estimated_total_min, amount_max: budget.estimated_total_max, currency: budget.currency }, labels.unavailable)
@@ -181,24 +211,8 @@ function Budget({ trip }: { trip: TripResponse }) {
   const formula = formatPrice({ amount: null, amount_min: budget.estimate_based_total_min, amount_max: budget.estimate_based_total_max, currency: budget.currency }, labels.unavailable)
   const omitted = budget.omitted_categories ?? budget.unknown_categories
   return (
-    <Section title={labels.budget}>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-lg text-left text-sm">
-          <thead><tr className="border-b border-line text-muted"><th className="py-2 pr-3">{labels.category}</th><th className="py-2 pr-3">{labels.amount}</th><th className="py-2 pr-3">{labels.status}</th><th className="py-2">{labels.source}</th></tr></thead>
-          <tbody>
-            {budget.categories.map((category: BudgetCategory) => (
-              <tr key={category.name} className="border-b border-line/70">
-                <td className="py-2 pr-3 font-medium">{category.name}</td>
-                <td className="py-2 pr-3">{formatPrice({ ...category, currency: budget.currency }, labels.unavailable)}</td>
-                <td className="py-2 pr-3"><StatusBadge quote={{ ...category, currency: budget.currency }} /></td>
-                <td className="py-2 text-muted">{category.provider ?? category.source}{category.note && <span className="mt-1 block text-xs text-muted">{category.note}</span>}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {budget.categories.length === 0 && <p className="text-sm text-muted">{labels.noBudgetCategories}</p>}
-      <dl className="mt-4 grid gap-3 rounded-xl bg-paper p-3 text-sm sm:grid-cols-3">
+    <Section title={labels.totalTripCost}>
+      <dl className="grid gap-3 rounded-xl bg-paper p-3 text-sm sm:grid-cols-3">
         <div><dt className="text-muted">{labels.knownSubtotal}</dt><dd className="font-semibold">{formatMoney(budget.known_subtotal, budget.currency)}</dd></div>
         <div><dt className="text-muted">{labels.yourBudget}</dt><dd className="font-semibold">{trip.requirements.budget == null ? labels.notProvided : formatMoney(trip.requirements.budget, budget.currency)}</dd></div>
         <div><dt className="text-muted">{labels.combinedRange}</dt><dd className="font-semibold">{combined}</dd></div>
@@ -233,8 +247,8 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
   const labels = labelsFor(tripLanguage(trip))
   const type = tripType(trip)
   const attractions = attractionDisplay(trip)
-  const bookingGroups = safeBookingGroups(trip)
   const destinationTips = trip.destination_tips ?? []
+  const transportGroups = orderedTransportGroups(trip)
   const feasibility = trip.feasible === true ? labels.feasible : trip.feasible === false ? labels.notFeasible : labels.notVerified
 
   return (
@@ -242,7 +256,8 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
       <Section title={labels.tripSummary}>
         <div className="flex flex-wrap items-center gap-2">
           <span className={`rounded-full px-3 py-1 text-sm font-semibold ${trip.feasible === true ? 'bg-mint text-teal-deep' : trip.feasible === false ? 'bg-red-50 text-red-800' : 'bg-amber/20 text-ink-soft'}`}>{feasibility}</span>
-          <span className="font-mono text-xs text-muted">{type === 'round_trip' ? labels.roundTrip : labels.oneWay} · {trip.status}</span>
+          <span className="rounded-full px-3 py-1 text-sm font-semibold bg-mint text-teal-deep">{type === 'round_trip' ? labels.roundTrip : labels.oneWay}</span>
+          <span className="font-mono text-xs text-muted">{trip.status}</span>
         </div>
         <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
           <div><dt className="text-muted">{labels.origin}</dt><dd className="font-medium">{trip.requirements.origin ?? labels.notProvided}</dd></div>
@@ -255,48 +270,39 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
         </dl>
       </Section>
 
-      <ModeComparisons trip={trip} />
-      <Notices trip={trip} />
-      <FollowUps trip={trip} onFill={onFillFollowup} />
-
-      <Section title={labels.routeLegs}>
-        {trip.route_legs.length === 0 ? <p className="text-sm text-muted">{labels.noRouteLegs}</p> : (
-          <ol className="space-y-3">
-            {trip.route_legs.map((leg, index) => (
-              <li key={`${index}-${leg.origin}-${leg.destination}`} className="rounded-xl bg-paper p-3">
-                <div className="flex flex-wrap items-baseline justify-between gap-2"><p className="font-semibold">{index + 1}. {leg.origin} {labels.to} {leg.destination}</p><span className="font-mono text-xs uppercase text-muted">{leg.mode}</span></div>
-                <div className="mt-2 grid gap-1 text-sm text-muted sm:grid-cols-2">
-                  <p>{formatDurationRange(leg.duration_minutes_min, leg.duration_minutes_max, leg.duration_minutes)}{leg.duration_source ? ` · ${leg.duration_source}` : ''}</p>
-                  <p>{leg.distance_km === null ? labels.distanceNotProvided : `${leg.distance_km} km`}</p>
-                  <p>{labels.depart}: {leg.departure_at ? formatIndiaTime(leg.departure_at) : labels.notProvided}</p>
-                  <p>{labels.arrive}: {leg.arrival_at ? formatIndiaTime(leg.arrival_at) : labels.notProvided}</p>
-                  <p>{labels.overnightStops}: {leg.overnight_stops}</p>
-                  <p>{labels.price}: <Price quote={leg.price} unavailable={labels.unavailable} /></p>
-                </div>
-                {leg.driving_segments.length > 0 && <ul className="mt-2 space-y-1 border-t border-line pt-2 text-xs text-muted">{leg.driving_segments.map((segment, segmentIndex) => <li key={`${segment.starts_at}-${segmentIndex}`}>{labels.drivingSegment} {segmentIndex + 1}: {formatIndiaTime(segment.starts_at)} {labels.to} {formatIndiaTime(segment.ends_at)}</li>)}</ul>}
-              </li>
-            ))}
-          </ol>
-        )}
-      </Section>
-
       <Section title={labels.transportOptions}>
-        {transportGroups(trip).length === 0 ? <p className="text-sm text-muted">{labels.noTransportOptions}</p> : (
+        {transportGroups.length === 0 ? <p className="text-sm text-muted">{labels.noTransportOptions}</p> : (
           <div className="space-y-4">
-            {transportGroups(trip).map(([key, group], groupIndex) => (
-              <div key={key}>
+            {transportGroups.map((group, groupIndex) => (
+              <div key={group.key}>
                 <h4 className="font-semibold">{labels.leg} {groupIndex + 1}: {group.origin} {labels.to} {group.destination}</h4>
                 <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                  {group.options.map((option, index) => (
-                    <article key={`${option.mode}-${option.provider}-${index}`} className="rounded-xl bg-paper p-3 text-sm">
-                      <p className="font-semibold capitalize">{option.mode}</p>
-                      <p className="mt-1 text-muted">{option.provider} · {availabilityLabel(option.availability, trip)}</p>
-                      <p className="mt-1">{formatDurationRange(option.duration_minutes_min, option.duration_minutes_max, option.duration_minutes)} · <Price quote={option.price} unavailable={labels.unavailable} /></p>
-                      {option.time_source === 'search_result' && (option.departure_at || option.arrival_at) && <p className="mt-2 text-xs text-muted">{labels.fromSearchResult}: {option.departure_at ? formatIndiaTime(option.departure_at) : labels.notProvided} {labels.to} {option.arrival_at ? formatIndiaTime(option.arrival_at) : labels.notProvided}</p>}
-                      {option.mode === 'flight' && <p className="mt-1 text-xs text-muted">{labels.airline}: {option.airline ?? labels.notProvided} · {option.stops === 0 ? labels.direct : `${labels.stops}: ${option.stops ?? labels.notProvided}`}</p>}
-                      {option.note && <p className="mt-1 text-xs text-muted">{option.note}</p>}
-                    </article>
-                  ))}
+                  {group.options.map((option, index) => {
+                    const matchingLeg = (trip.route_legs ?? []).find((leg) => leg.origin === option.origin && leg.destination === option.destination && leg.mode === option.mode)
+                    const distance = option.distance_km ?? matchingLeg?.distance_km
+                    const bookingLinks = transportBookingLinks(trip, option.mode, option.origin, option.destination, option.travel_date)
+                    return (
+                      <article key={`${option.mode}-${option.provider}-${index}`} className="rounded-xl bg-paper p-3 text-sm">
+                        <p className="font-semibold capitalize">{option.mode === 'road' ? labels.byRoad : option.mode}</p>
+                        <p className="mt-1"><span className="text-muted">{labels.duration}:</span> {formatDurationRange(option.duration_minutes_min, option.duration_minutes_max, option.duration_minutes)}</p>
+                        <p className="mt-1"><span className="text-muted">{labels.distance}:</span> {distance == null ? labels.notProvided : `${distance} km`}</p>
+                        <p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={option.price} unavailable={labels.unavailable} /></p>
+                        <div className="mt-3"><p className="mb-2 text-muted">{labels.bookNow}:</p><BookingButtons links={bookingLinks} trip={trip} /></div>
+                      </article>
+                    )
+                  })}
+                  {group.fallbackLegs.map((leg, index) => {
+                    const bookingLinks = transportBookingLinks(trip, leg.mode, leg.origin, leg.destination, leg.travel_date)
+                    return (
+                      <article key={`leg-${leg.mode}-${index}`} className="rounded-xl bg-paper p-3 text-sm">
+                        <p className="font-semibold capitalize">{leg.mode === 'road' ? labels.byRoad : leg.mode}</p>
+                        <p className="mt-1"><span className="text-muted">{labels.duration}:</span> {formatDurationRange(leg.duration_minutes_min, leg.duration_minutes_max, leg.duration_minutes)}</p>
+                        <p className="mt-1"><span className="text-muted">{labels.distance}:</span> {leg.distance_km == null ? labels.notProvided : `${leg.distance_km} km`}</p>
+                        <p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={leg.price} unavailable={labels.unavailable} /></p>
+                        <div className="mt-3"><p className="mb-2 text-muted">{labels.bookNow}:</p><BookingButtons links={bookingLinks} trip={trip} /></div>
+                      </article>
+                    )
+                  })}
                 </div>
               </div>
             ))}
@@ -304,14 +310,42 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
         )}
       </Section>
 
-      <Section title={labels.dayWiseItinerary}>
-        {trip.itinerary_days.length === 0 ? <p className="text-sm text-muted">{labels.noItinerary}</p> : <ol className="space-y-4">{trip.itinerary_days.map((day) => <li key={`${day.day}-${day.date}`}><h4 className="font-semibold">{labels.day} {day.day} · {formatDate(day.date)} · {day.destination}</h4>{day.activities.length === 0 ? <p className="mt-1 text-sm text-muted">{labels.noActivities}</p> : <ul className="mt-2 space-y-2 border-l-2 border-teal/30 pl-4">{day.activities.map((activity, index) => <li key={`${index}-${activity.title}`} className="text-sm"><p className="font-medium">{activity.title}</p><p className="text-muted">{activity.location}</p>{(activity.starts_at || activity.ends_at) && <p className="text-xs text-muted">{activity.starts_at ? formatIndiaTime(activity.starts_at) : labels.notProvided} {labels.to} {activity.ends_at ? formatIndiaTime(activity.ends_at) : labels.notProvided}</p>}{activity.notes && <p className="mt-1 text-muted">{activity.notes}</p>}</li>)}</ul>}</li>)}</ol>}
-      </Section>
+      {(trip.weather ?? []).length > 0 && (
+        <Section title={labels.weather}>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {(trip.weather ?? []).map((forecast) => (
+              <article key={`${forecast.destination}-${forecast.date}`} className="rounded-xl bg-paper p-3 text-sm">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="font-semibold">{forecast.destination} · {formatDate(forecast.date)}</p>
+                  <WeatherStatusBadge status={forecast.status} trip={trip} />
+                </div>
+                <p className="mt-2 text-muted">{forecast.summary}</p>
+                <p className="mt-1"><span className="text-muted">{labels.temperature}:</span> {formatWeatherTemperature(forecast.temperature_min_c, forecast.temperature_max_c, labels.notProvided)}</p>
+                <p className="mt-1"><span className="text-muted">{labels.rain}:</span> {formatWeatherRain(forecast.rain_chance_percent, forecast.precipitation_mm, labels.notProvided)}</p>
+                <p className="mt-1 text-xs text-muted">{labels.source}: {forecast.source} · {labels.observed} {formatIndiaTime(forecast.observed_at)}</p>
+                {forecast.note && <p className="mt-1 text-xs text-muted">{forecast.note}</p>}
+              </article>
+            ))}
+          </div>
+        </Section>
+      )}
 
-      <Budget trip={trip} />
+      <Notices trip={trip} />
+      <FollowUps trip={trip} onFill={onFillFollowup} />
+
+      <DailyCosts trip={trip} />
 
       <Section title={labels.hotels}>
-        {trip.hotels.length === 0 ? <p className="text-sm text-muted">{labels.noHotels}</p> : <div className="grid gap-3 sm:grid-cols-2">{trip.hotels.map((hotel, index) => <article key={`${index}-${hotel.name}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{hotel.name}</p><p className="text-muted">{hotel.destination} · {availabilityLabel(hotel.availability, trip)}</p><p className="mt-1">{formatDate(hotel.check_in)} {labels.to} {formatDate(hotel.check_out)}</p><p className="mt-1">{labels.nightly}: <Price quote={hotel.nightly_price} unavailable={labels.unavailable} /></p><p>{labels.stayTotal}: <Price quote={hotel.total_price} unavailable={labels.unavailable} /></p>{hotel.note && <p className="mt-1 text-xs text-muted">{hotel.note}</p>}</article>)}</div>}
+        {trip.hotels.length === 0 ? <p className="text-sm text-muted">{labels.noHotels}</p> : <div className="grid gap-3 sm:grid-cols-2">{trip.hotels.map((hotel, index) => {
+          const bookingLinks = hotelBookingLinks(trip, index)
+          return <article key={`${index}-${hotel.name}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{hotel.name}</p><p className="mt-1"><span className="text-muted">{labels.dates}:</span> {formatDate(hotel.check_in)} {labels.to} {formatDate(hotel.check_out)}</p><p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={hotel.total_price} unavailable={labels.unavailable} /></p><div className="mt-3"><p className="mb-2 text-muted">{labels.bookNow}:</p><BookingButtons links={bookingLinks} trip={trip} /></div></article>
+        })}</div>}
+      </Section>
+
+      <TripTotal trip={trip} />
+
+      <Section title={labels.dayWiseItinerary}>
+        {trip.itinerary_days.length === 0 ? <p className="text-sm text-muted">{labels.noItinerary}</p> : <ol className="space-y-4">{trip.itinerary_days.map((day) => <li key={`${day.day}-${day.date}`}><h4 className="font-semibold">{labels.day} {day.day} · {formatDate(day.date)} · {day.destination}</h4>{day.activities.length === 0 ? <p className="mt-1 text-sm text-muted">{labels.noActivities}</p> : <ul className="mt-2 space-y-2 border-l-2 border-teal/30 pl-4">{day.activities.map((activity, index) => <li key={`${index}-${activity.title}`} className="text-sm"><p className="font-medium">{activity.title}</p><p className="text-muted">{activity.location}</p>{(activity.starts_at || activity.ends_at) && <p className="text-xs text-muted">{activity.starts_at ? formatIndiaTime(activity.starts_at) : labels.notProvided} {labels.to} {activity.ends_at ? formatIndiaTime(activity.ends_at) : labels.notProvided}</p>}{activity.notes && <p className="mt-1 text-muted">{activity.notes}</p>}</li>)}</ul>}</li>)}</ol>}
       </Section>
 
       <Section title={labels.attractions}>
@@ -327,17 +361,6 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
         {destinationTips.length === 0 ? <p className="text-sm text-muted">{labels.noTips}</p> : <ul className="space-y-3">{destinationTips.map((tip) => <li key={`${tip.title}-${tip.source_url}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{tip.title}</p><p className="mt-1 text-muted">{tip.snippet}</p><p className="mt-2 text-xs text-muted">{labels.updated} {formatDate(tip.updated_at)} · <ExternalLink href={tip.source_url}>{labels.source}</ExternalLink></p></li>)}</ul>}
       </Section>
 
-      <Section title={labels.dataSources}>
-        {trip.data_sources.length === 0 ? <p className="text-sm text-muted">{labels.noDataSources}</p> : <ul className="divide-y divide-line text-sm">{trip.data_sources.map((source, index) => <li key={`${index}-${source.name}`} className="flex flex-wrap items-center justify-between gap-2 py-2"><span className="font-medium">{source.name}</span><span className="text-muted">{source.status} · {priceTypeLabel(source.price_type)} · {labels.fetched} {formatIndiaTime(source.fetched_at)}{source.updated_at ? ` · ${labels.updated} ${formatDate(source.updated_at)}` : ''}{source.reason_text ? ` · ${source.reason_text}` : source.reason ? ` · ${labels.sourceReason[source.reason]}` : ''}</span></li>)}</ul>}
-      </Section>
-
-      <Section title={labels.bookingLinks}>
-        <p className="rounded-xl bg-amber/20 px-3 py-2 text-sm font-medium text-ink-soft">{labels.bookingNotice}</p>
-        {bookingGroups.length === 0 ? <p className="mt-3 text-sm text-muted">{labels.noBookingLinks}</p> : <div className="mt-3 space-y-4">{bookingGroups.map((group, groupIndex) => {
-          const title = group.kind === 'leg' ? `${labels.leg} ${(group.index ?? groupIndex) + 1}: ${group.origin ?? labels.notProvided} ${labels.to} ${group.destination ?? labels.notProvided}` : group.kind === 'stay' ? `${labels.stay} ${group.index == null ? groupIndex + 1 : group.index + 1}: ${group.destination ?? labels.notProvided}` : labels.otherProviderSearches
-          return <div key={group.key}><h4 className="font-semibold">{title}</h4><ul className="mt-1 space-y-2 text-sm">{group.links.map((link) => <li key={`${link.provider}-${link.mode}-${link.url}`} className="rounded-xl bg-paper p-3"><ExternalLink href={link.url}>{link.label}</ExternalLink><p className="mt-1 text-xs text-muted">{link.provider} · {link.mode} · {formatDate(link.date)}{link.check_in ? ` · ${labels.checkIn} ${formatDate(link.check_in)}` : ''}{link.check_out ? ` · ${labels.checkOut} ${formatDate(link.check_out)}` : ''}</p><p className="mt-1 text-xs text-muted">{link.note}</p></li>)}</ul></div>
-        })}</div>}
-      </Section>
     </div>
   )
 }

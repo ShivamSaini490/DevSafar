@@ -1065,7 +1065,10 @@ class GroqAttractionExtractor:
 
 
 def _is_json_validation_failure(details: _GroqErrorDetails) -> bool:
-    return details.http_status == 400 and details.provider_error_code == "json_validate_failed"
+    return (
+        details.http_status == 400
+        and details.provider_error_code == "json_validate_failed"
+    ) or details.error_type in {"JSONDecodeError", "OutputParserException", "ValidationError"}
 
 
 def _attraction_failure(
@@ -1094,13 +1097,15 @@ def _parse_attraction_extraction(
     if isinstance(result, Mapping) and "raw" in result:
         parsing_error = result.get("parsing_error")
         if isinstance(parsing_error, BaseException):
-            raise parsing_error
-        result = result.get("parsed")
+            result = _first_balanced_json_object(_message_text(result.get("raw")))
+        else:
+            result = result.get("parsed")
     payload = _first_balanced_json_object(_message_text(result)) if plain_text else result
     if isinstance(payload, BaseMessage):
         payload = payload.content
     if isinstance(payload, str):
         payload = json.loads(payload)
+    payload = _normalize_attraction_payload(payload)
     extracted = AttractionExtraction.model_validate(payload)
     candidates = [
         AttractionCandidate(
@@ -1114,6 +1119,30 @@ def _parse_attraction_extraction(
         candidates=candidates,
         external_calls=external_calls,
     )
+
+
+def _normalize_attraction_payload(payload: Any) -> Any:
+    if not isinstance(payload, Mapping):
+        return payload
+    raw_items = payload.get("attractions")
+    if not isinstance(raw_items, list):
+        return payload
+    normalized: list[dict[str, str]] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        name = item.get("name")
+        evidence_quote = item.get("evidence_quote")
+        if not isinstance(name, str) or not isinstance(evidence_quote, str):
+            continue
+        clean_name = " ".join(name.split())[:120].strip()
+        clean_evidence = " ".join(evidence_quote.split())[:160].strip()
+        if len(clean_name) < 2 or len(clean_evidence) < 2:
+            continue
+        normalized.append({"name": clean_name, "evidence_quote": clean_evidence})
+    if raw_items and not normalized:
+        return payload
+    return {"attractions": normalized}
 
 
 def derive_attraction_category(name: str) -> AttractionCategory:

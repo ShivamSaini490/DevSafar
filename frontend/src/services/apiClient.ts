@@ -80,11 +80,16 @@ export function friendlyApiMessage(status: number, retryAfter?: number, code?: s
   }
 }
 
-export async function apiErrorFromResponse(response: Response): Promise<ApiError> {
+export async function apiErrorFromResponse(
+  response: Response,
+  notFoundMessage?: string,
+): Promise<ApiError> {
   const body = await response.json().catch(() => null)
   const error = body?.error
   const wait = retryAfterSeconds(response.headers.get('Retry-After'))
-  const friendly = friendlyApiMessage(response.status, wait, error?.code)
+  const friendly = response.status === 404 && notFoundMessage
+    ? notFoundMessage
+    : friendlyApiMessage(response.status, wait, error?.code)
   if (error?.message) {
     return new ApiError(response.status, error.code, friendly ?? error.message, error.request_id, error.details, wait)
   }
@@ -100,7 +105,7 @@ export async function apiErrorFromResponse(response: Response): Promise<ApiError
 
 export async function apiRequest<T>(
   path: string,
-  options: { method?: string; body?: unknown; signal?: AbortSignal } = {},
+  options: { method?: string; body?: unknown; signal?: AbortSignal; notFoundMessage?: string } = {},
 ): Promise<T> {
   const method = options.method ?? 'GET'
   const perform = async (): Promise<Response> => {
@@ -126,11 +131,11 @@ export async function apiRequest<T>(
 
   let response = await perform()
   if (!response.ok) {
-    let error = await apiErrorFromResponse(response)
+    let error = await apiErrorFromResponse(response, options.notFoundMessage)
     if (!SAFE_METHODS.has(method) && error.status === 403 && error.code === 'csrf_validation_failed') {
       response = await perform()
       if (response.ok) return response.status === 204 ? (undefined as T) : ((await response.json()) as T)
-      error = await apiErrorFromResponse(response)
+      error = await apiErrorFromResponse(response, options.notFoundMessage)
     }
     throw error
   }

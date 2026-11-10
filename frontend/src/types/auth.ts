@@ -23,3 +23,27 @@ export interface SignupPayload extends LoginPayload {
 export interface MessageResponse {
   message: string
 }
+
+export interface UpdateProfilePayload {
+  name: string
+}
+
+export interface EmailChangeRequestPayload {
+  new_email: string
+  current_password: string
+}
+
+export interface EmailChangeVerifyPayload {
+  new_email: string
+  code: string
+}
+
+export interface ChangePasswordPayload {
+  current_password: string
+  new_password: string
+  confirm_password: string
+}
+
+export interface VerifyPasswordPayload {
+  current_password: string
+}

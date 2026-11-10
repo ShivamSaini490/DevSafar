@@ -118,14 +118,27 @@ class FakeIntentModel:
 class FakeEmailSender:
     def __init__(self) -> None:
         self.messages: list[tuple[str, str, datetime]] = []
+        self.email_change_messages: list[tuple[str, str, datetime]] = []
 
     async def send_password_reset_otp(
         self, *, recipient: str, code: str, expires_at: datetime
     ) -> None:
         self.messages.append((recipient, code, expires_at))
 
+    async def send_email_change_otp(
+        self, *, recipient: str, code: str, expires_at: datetime
+    ) -> None:
+        self.email_change_messages.append((recipient, code, expires_at))
+
     def latest_code(self, recipient: str) -> str:
         return next(code for email, code, _ in reversed(self.messages) if email == recipient)
+
+    def latest_email_change_code(self, recipient: str) -> str:
+        return next(
+            code
+            for email, code, _ in reversed(self.email_change_messages)
+            if email == recipient
+        )
 
 
 def _test_database_url() -> str:

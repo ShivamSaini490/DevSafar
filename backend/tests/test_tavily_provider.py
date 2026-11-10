@@ -749,6 +749,53 @@ async def test_groq_400_uses_exactly_one_json_object_retry(settings: Settings) -
     assert [item.name for item in result.candidates] == ["Kanaka Durga Temple"]
 
 
+@pytest.mark.asyncio
+async def test_local_validation_error_uses_json_object_retry(settings: Settings) -> None:
+    sentence = "India Gate is a named attraction in Delhi."
+    primary = FakeAttractionCompletionClient(
+        {"attractions": [{"name": "", "evidence_quote": ""}]}
+    )
+    json_mode = FakeAttractionCompletionClient(
+        _extraction(_candidate("India Gate", sentence, "monument"))
+    )
+
+    result = await GroqAttractionExtractor(
+        _enabled_settings(settings),
+        client=primary,
+        json_client=json_mode,
+    ).extract_attractions(city="Delhi", snippets=[sentence])
+
+    assert result.external_calls == 2
+    assert primary.calls == json_mode.calls == 1
+    assert [item.name for item in result.candidates] == ["India Gate"]
+
+
+@pytest.mark.asyncio
+async def test_structured_parsing_error_recovers_bounded_raw_json(settings: Settings) -> None:
+    sentence = "India Gate is a named attraction in Delhi."
+    raw_payload = {
+        "attractions": [{
+            "name": "India Gate",
+            "evidence_quote": sentence + (" extra" * 40),
+            "unexpected": "ignored",
+        }]
+    }
+    primary = FakeAttractionCompletionClient({
+        "raw": AIMessage(content=json.dumps(raw_payload)),
+        "parsed": None,
+        "parsing_error": ValueError("safe fixture parse failure"),
+    })
+
+    result = await GroqAttractionExtractor(
+        _enabled_settings(settings),
+        client=primary,
+    ).extract_attractions(city="Delhi", snippets=[sentence])
+
+    assert result.external_calls == 1
+    assert [item.name for item in result.candidates] == ["India Gate"]
+    assert len(result.candidates[0].evidence_quote) == 160
+
+
 class CountingGroqBudget:
     def __init__(self, allowed_calls: int = 3) -> None:
         self.allowed_calls = allowed_calls
@@ -938,6 +985,7 @@ async def test_failed_extraction_uses_negative_cache_not_result_cache(
             client=client,
         )
         first = await provider.attractions(_requirements("Puducherry"))
+        first_reason = provider.degradation_reason
         second = await provider.attractions(_requirements("Puducherry"))
 
     digest = hashlib.sha256(b"puducherry").hexdigest()
@@ -949,6 +997,8 @@ async def test_failed_extraction_uses_negative_cache_not_result_cache(
     assert tavily_calls == 1
     assert groq.calls == 1
     assert first[0].entry_fee.source == second[0].entry_fee.source == "stub"
+    assert first_reason == "provider_error"
+    assert provider.degradation_reason == "no_results"
 
 
 @pytest.mark.asyncio

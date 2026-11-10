@@ -14,14 +14,9 @@ class UserService:
         self.users = UserRepository(db)
         self.sessions = SessionRepository(db)
 
-    async def update(self, user: User, *, name: str | None, email: str | None) -> User:
+    async def update(self, user: User, *, name: str | None) -> User:
         if name is not None:
             user.name = name
-        if email is not None:
-            existing = await self.users.get_by_email(email)
-            if existing is not None and existing.id != user.id:
-                raise AppError(409, "email_already_registered", "Email is already registered.")
-            user.email = email
         try:
             await self.db.commit()
             await self.db.refresh(user)
@@ -38,6 +33,11 @@ class UserService:
         user.password_hash = hash_password(new_password)
         await self.sessions.revoke_all(user.id, utc_now())
         await self.db.commit()
+
+    @staticmethod
+    def verify_current_password(user: User, *, current_password: str) -> None:
+        if not verify_password(current_password, user.password_hash):
+            raise AppError(400, "invalid_password", "Current password is incorrect.")
 
     async def delete_account(self, user: User, *, password: str) -> None:
         if not verify_password(password, user.password_hash):

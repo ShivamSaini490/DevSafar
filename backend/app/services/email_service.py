@@ -17,6 +17,10 @@ class EmailSender(Protocol):
         self, *, recipient: str, code: str, expires_at: datetime
     ) -> None: ...
 
+    async def send_email_change_otp(
+        self, *, recipient: str, code: str, expires_at: datetime
+    ) -> None: ...
+
 
 class SmtpEmailSender:
     def __init__(self, settings: Settings) -> None:
@@ -47,6 +51,31 @@ class SmtpEmailSender:
             timeout=settings.smtp_timeout_seconds,
         )
 
+    async def send_email_change_otp(
+        self, *, recipient: str, code: str, expires_at: datetime
+    ) -> None:
+        settings = self.settings
+        if not settings.smtp_host or not settings.smtp_from_email:
+            raise AppError(503, "email_unavailable", "Email delivery is not configured.")
+        message = EmailMessage()
+        message["From"] = settings.smtp_from_email
+        message["To"] = recipient
+        message["Subject"] = "Confirm your new DevSafar email"
+        message.set_content(
+            f"{code}\nExpires at: {expires_at.isoformat()}\n"
+            "Ignore this email if you did not request this change."
+        )
+        await aiosmtplib.send(
+            message,
+            hostname=settings.smtp_host,
+            port=settings.smtp_port,
+            username=settings.smtp_username,
+            password=settings.smtp_password.get_secret_value() if settings.smtp_password else None,
+            use_tls=settings.smtp_use_implicit_tls,
+            start_tls=settings.smtp_start_tls,
+            timeout=settings.smtp_timeout_seconds,
+        )
+
 
 class DevelopmentOtpEmailFallback:
     async def send_password_reset_otp(
@@ -54,6 +83,12 @@ class DevelopmentOtpEmailFallback:
     ) -> None:
         del recipient, code, expires_at
         logger.info("OTP email skipped")
+
+    async def send_email_change_otp(
+        self, *, recipient: str, code: str, expires_at: datetime
+    ) -> None:
+        del recipient, code, expires_at
+        logger.info("Email change OTP skipped")
 
 
 def build_email_sender(settings: Settings) -> EmailSender:
@@ -83,6 +118,39 @@ async def send_password_reset_otp_safely(
     except Exception as exc:
         logger.warning(
             "OTP email delivery failed",
+            extra={
+                "error_type": type(exc).__name__,
+                "request_id": request_id,
+                "error_message": redact_exception_message(
+                    exc,
+                    secret_values=(
+                        *settings.redaction_secret_values(),
+                        recipient,
+                        code,
+                    ),
+                ),
+            },
+        )
+
+
+async def send_email_change_otp_safely(
+    sender: EmailSender,
+    *,
+    recipient: str,
+    code: str,
+    expires_at: datetime,
+    request_id: str,
+    settings: Settings,
+) -> None:
+    try:
+        await sender.send_email_change_otp(
+            recipient=recipient,
+            code=code,
+            expires_at=expires_at,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Email change OTP delivery failed",
             extra={
                 "error_type": type(exc).__name__,
                 "request_id": request_id,

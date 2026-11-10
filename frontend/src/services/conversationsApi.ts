@@ -12,4 +12,5 @@ export const conversationsApi = {
   get: (conversationId: string) => apiRequest<Conversation>(`/api/v1/conversations/${conversationId}`),
   delete: (conversationId: string) =>
     apiRequest<void>(`/api/v1/conversations/${conversationId}`, { method: 'DELETE' }),
+  clearAll: () => apiRequest<void>('/api/v1/conversations/clear-all', { method: 'POST' }),
 }

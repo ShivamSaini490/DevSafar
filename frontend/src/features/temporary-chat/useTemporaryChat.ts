@@ -18,7 +18,7 @@ export function useTemporaryChat() {
 
   const send = useCallback(async (content: string) => {
     sessionId.current ??= createTempSessionId()
-    setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'user', content }])
+    setMessages((current) => [...current, { id: crypto.randomUUID(), role: 'user', content, language: null }])
     setError(null)
     setIsSending(true)
 
@@ -31,7 +31,7 @@ export function useTemporaryChat() {
       token.current = response.temp_token ?? token.current
       setMessages((current) => [
         ...current,
-        { id: crypto.randomUUID(), role: 'assistant', content: response.assistant_message, trip: response.trip },
+        { id: crypto.randomUUID(), role: 'assistant', content: response.assistant_message, language: response.language, trip: response.trip },
       ])
     } catch (caught) {
       if (caught instanceof ApiError && caught.code === 'temporary_chat_not_found') {

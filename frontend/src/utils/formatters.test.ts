@@ -5,6 +5,8 @@ import {
   formatIndiaTime,
   formatMoney,
   formatPrice,
+  formatWeatherRain,
+  formatWeatherTemperature,
   priceStatusLabel,
   resolvePriceStatus,
 } from './formatters.ts'
@@ -24,13 +26,31 @@ describe('trip formatters', () => {
   })
 
   it('maps current and legacy price provenance to honest status badges', () => {
-    expect(priceStatusLabel('live_search_result')).toBe('Live search')
-    expect(priceStatusLabel('previous')).toBe('Last recorded')
-    expect(priceStatusLabel('estimated')).toBe('Estimated from history')
-    expect(priceStatusLabel('formula_estimate')).toBe('Rough estimate (formula)')
-    expect(priceStatusLabel('unavailable')).toBe('Unavailable')
+    expect([
+      priceStatusLabel('live_search_result'),
+      priceStatusLabel('previous'),
+      priceStatusLabel('estimated'),
+      priceStatusLabel('formula_estimate'),
+      priceStatusLabel('unavailable'),
+      priceStatusLabel('stale_snapshot'),
+    ]).toEqual([
+      'Live search',
+      'Last recorded',
+      'Estimated from history',
+      'Rough estimate (formula)',
+      'Unavailable',
+      'Last recorded',
+    ])
     expect(resolvePriceStatus(undefined, 'estimate', 'fuel_formula')).toBe('formula_estimate')
     expect(resolvePriceStatus(undefined, 'unknown')).toBe('unavailable')
+  })
+
+  it('formats weather temperatures and rain without inventing missing values', () => {
+    expect(formatWeatherTemperature('24', '30')).toBe('24–30°C')
+    expect(formatWeatherTemperature('24', null)).toBe('24°C')
+    expect(formatWeatherTemperature(null, null)).toBe('Not provided')
+    expect(formatWeatherRain(35, '2.4')).toBe('35% · 2.4 mm')
+    expect(formatWeatherRain(null, null)).toBe('Not provided')
   })
 
   it('formats dates and instants in Asia/Kolkata', () => {
