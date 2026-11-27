@@ -39,8 +39,17 @@ body {
   overflow-x: clip;
 }
 
-/* Layered, so Tailwind's outline-none can still turn this off on composed inputs */
 @layer base {
+  :any-link,
+  button:enabled {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  /* Tailwind's outline-none can still turn this off on composed inputs */
   :focus-visible {
     outline: 2px solid var(--color-teal-bright);
     outline-offset: 3px;

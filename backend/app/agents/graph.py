@@ -91,6 +91,7 @@ def _progress_node(stage: ProgressStage, node: Callable[[TravelState], Any]) -> 
         status: ProgressStatus = "completed"
         if stage == "research" and any(
             getattr(source, "status", "ok") == "degraded"
+            and getattr(source, "reason", None) not in {"not_enabled", "no_results", "no_document_for_destination"}
             for source in result.get("provider_sources", [])
         ):
             status = "degraded"
@@ -150,7 +151,7 @@ class LangGraphTripPlanner:
         workflow.add_node("validation", _progress_node("validation", validation_node))
         workflow.add_node(
             "response",
-            _progress_node("response", build_response_node(settings)),
+            _progress_node("response", build_response_node(settings, price_engine=price_engine)),
         )
         workflow.add_edge(START, "intent")
         workflow.add_conditional_edges("intent", after_intent, {"research": "research", "end": END})

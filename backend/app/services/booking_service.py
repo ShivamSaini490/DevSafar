@@ -19,7 +19,7 @@ class BookingService:
         provider: BookingProvider | None = None,
     ) -> None:
         self.allowed_hosts = settings.booking_host_allowlist
-        self.provider = provider or OfficialSearchPageBookingProvider()
+        self.provider = provider or OfficialSearchPageBookingProvider(allowed_hosts=self.allowed_hosts)
 
     def build(
         self,

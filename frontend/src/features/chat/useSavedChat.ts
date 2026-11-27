@@ -8,7 +8,6 @@ import {
   INITIAL_PLANNING_PROGRESS,
   type PlanningProgress,
 } from '../../types/chat.ts'
-import type { TripResponse } from '../../types/trip.ts'
 
 export interface InitialSavedChatState {
   conversations: Conversation[]
@@ -32,6 +31,19 @@ function isMissingConversation(error: unknown): boolean {
     && error.code === 'conversation_not_found'
 }
 
+async function loadSavedHistory(
+  conversationId: string,
+  api: SavedChatDependencies['messages'] = messagesApi,
+): Promise<ChatMessage[]> {
+  const pageSize = 50
+  const history: ChatMessage[] = []
+  for (let offset = 0; ; offset += pageSize) {
+    const page = await api.list(conversationId, pageSize, offset)
+    history.push(...page)
+    if (page.length < pageSize) return history
+  }
+}
+
 async function loadDefaultConversation(
   conversations: Conversation[],
   dependencies: SavedChatDependencies,
@@ -40,7 +52,7 @@ async function loadDefaultConversation(
   const normalized = conversations.some((conversation) => conversation.id === active.id)
     ? conversations
     : [active, ...conversations]
-  const messages = await dependencies.messages.list(active.id)
+  const messages = await loadSavedHistory(active.id, dependencies.messages)
   return { conversations: normalized, active, messages }
 }
 
@@ -56,7 +68,7 @@ export async function loadInitialSavedChat(
     if (!conversations.some((conversation) => conversation.id === active.id)) {
       conversations = [active, ...conversations]
     }
-    const messages = await dependencies.messages.list(active.id)
+    const messages = await loadSavedHistory(active.id, dependencies.messages)
     return { conversations, active, messages }
   } catch (error) {
     if (!isMissingConversation(error)) throw error
@@ -65,25 +77,6 @@ export async function loadInitialSavedChat(
     conversations = await dependencies.conversations.list()
     return loadDefaultConversation(conversations, dependencies)
   }
-}
-
-function attachTrip(messages: ChatMessage[], trip: TripResponse): ChatMessage[] {
-  const lastAssistantIndex = messages.findLastIndex((message) => message.role === 'assistant')
-  if (lastAssistantIndex === -1) {
-    return [
-      ...messages,
-      {
-        id: crypto.randomUUID(),
-        conversation_id: '',
-        role: 'assistant',
-        content: trip.status === 'needs_clarification' ? 'I need a few more trip details.' : 'Your trip plan is ready.',
-        language: trip.language ?? trip.requirements.language ?? 'en',
-        created_at: new Date().toISOString(),
-        trip,
-      },
-    ]
-  }
-  return messages.map((message, index) => index === lastAssistantIndex ? { ...message, trip } : message)
 }
 
 function errorMessage(error: unknown): string {
@@ -133,7 +126,7 @@ export function useSavedChat(routeConversationId?: string) {
     try {
       const [conversation, history] = await Promise.all([
         conversationsApi.get(conversationId),
-        messagesApi.list(conversationId),
+        loadSavedHistory(conversationId),
       ])
       setActiveConversation(conversation)
       setMessages(history)
@@ -222,13 +215,24 @@ export function useSavedChat(routeConversationId?: string) {
       })
       if (terminal?.event === 'failed') throw new Error(terminal.message)
 
-      const trip = terminal?.event === 'completed' && terminal.trip
-        ? terminal.trip
-        : await pollTripResult(started.trip_id, controller.signal)
-      if (!trip) throw new Error('Trip planning ended before a result was available. Please start a new plan.')
+      if (!terminal) await pollTripResult(started.trip_id, controller.signal)
 
-      const history = await messagesApi.list(activeConversation.id)
-      setMessages(attachTrip(history, trip))
+      const [history, updatedConversation] = await Promise.all([
+        loadSavedHistory(activeConversation.id),
+        conversationsApi.get(activeConversation.id).catch(() => null),
+      ])
+      if (controller.signal.aborted) return
+      if (!terminal) {
+        const userIndex = history.findIndex((message) => message.id === started.user_message.id)
+        if (userIndex === -1 || !history.slice(userIndex + 1).some((message) => message.role === 'assistant')) {
+          throw new Error('The reply did not finish. Please try again.')
+        }
+      }
+      setMessages(history)
+      if (updatedConversation) {
+        setConversations((current) => current.map((item) => item.id === updatedConversation.id ? updatedConversation : item))
+        setActiveConversation((current) => current?.id === updatedConversation.id ? updatedConversation : current)
+      }
     } catch (caught) {
       if (controller.signal.aborted) return
       setNeedsSignIn(caught instanceof ApiError && caught.status === 401)

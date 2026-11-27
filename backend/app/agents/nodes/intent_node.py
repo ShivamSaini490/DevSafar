@@ -1,9 +1,10 @@
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
-from app.agents.llm import RETURN_TIME_ASSUMPTION, IntentModel
+from app.agents.llm import RETURN_TIME_ASSUMPTION, ConversationalReply, IntentModel
 from app.agents.state import TravelState
 from app.i18n.messages import (
     NOTICE_DEFINITIONS,
@@ -17,6 +18,7 @@ from app.schemas.trip import (
     Notice,
     TravelMode,
     TravelPriority,
+    TripFocusKind,
     TripRequirements,
     TripResponse,
     TripType,
@@ -26,6 +28,14 @@ from app.utils.datetime_utils import india_now
 
 TRAVELER_ASSUMPTION = "Travelers not specified; assuming 1."
 _PLACE_CHARACTER = re.compile(r"[A-Za-z\u0900-\u097f]")
+_GREETING = re.compile(r"hi|hey|hello|hiya|namaste|नमस्ते")
+_CHECK_IN = re.compile(
+    r"(?:(?:hi|hey|hello)[,.! ]+)?"
+    r"(?:how are you(?: doing)?|how's it going|how are you today)\Z"
+)
+_HINGLISH_CHECK_INS = {
+    "kaise ho", "aap kaise ho", "aap kaise hain", "kya haal hai", "आप कैसे हैं", "कैसे हो",
+}
 _EXPLICIT_ONE_WAY = re.compile(
     r"\b(?:one[ -]?way|sirf\s+jana(?:\s+hai)?|only\s+(?:go|going|outbound))\b",
     re.IGNORECASE,
@@ -59,6 +69,57 @@ _MODE_PATTERNS: tuple[tuple[TravelMode, re.Pattern[str]], ...] = (
     ("bus", re.compile(r"\bbus\b", re.IGNORECASE)),
     ("road", re.compile(r"\b(?:road|car|gaadi|gadi|drive)\b", re.IGNORECASE)),
 )
+_BUDGET_EDIT = re.compile(
+    r"(?:(?:(?:my|mera|mere)\s+)?(?:total\s+)?budget\s*"
+    r"(?:(?:is|of|hai|itna|sirf|only)\s+)*[:=]?\s*|(?:within|under|up to|max)\s+)?"
+    r"(?:₹\s*|(?:inr|rs\.?)\s*)?"
+    r"(?P<amount>(?:\d{1,12}|\d{1,3}(?:,\d{3}){1,3}|\d{1,2}(?:,\d{2}){1,4},\d{3})"
+    r"(?:\.\d{1,2})?)\s*"
+    r"(?P<scale>k|thousand|hazaar|hazar)?\s*(?:rupees?|rupaye|inr|rs\.?)?"
+    r"(?:\s+(?:hai|hi|tak|only|max|ke andar))*",
+    re.IGNORECASE,
+)
+_MODE_EDIT = re.compile(
+    r"(?:(?:mujhe|main?|mein|i (?:want|would like) to (?:go|travel)|(?:go|travel|plan)|"
+    r"(?:switch|change) to|(?:i )?prefer)\s+)?(?:(?:only|sirf)\s+)?(?:by\s+)?"
+    r"(?P<mode>train|rail|flight|plane|bus|road|car|gaadi|gadi)"
+    r"(?:\s+(?:se|only|sirf|hi|please|(?:ja(?:a)?na|travel)"
+    r"(?:\s+(?:hai|chaht[ai]\s+(?:hu+n?|hoon)))?))*",
+    re.IGNORECASE,
+)
+_MODE_ALIASES: dict[str, TravelMode] = {
+    "train": "train", "rail": "train", "flight": "flight", "plane": "flight",
+    "bus": "bus", "road": "road", "car": "road", "gaadi": "road", "gadi": "road",
+}
+
+
+def _trip_preference_edit(
+    chat_text: str, previous_trip: TripResponse | None
+) -> tuple[TripRequirements, TripFocusKind] | None:
+    if previous_trip is None or previous_trip.status == "failed":
+        return None
+    parts = re.split(r"\s+(?:and|aur)\s+", chat_text)
+    if len(parts) > 2:
+        return None
+    updates: dict[str, Any] = {}
+    for part in parts:
+        part = part.strip(" ,")
+        budget = _BUDGET_EDIT.fullmatch(part)
+        mode = _MODE_EDIT.fullmatch(part)
+        if budget and "budget" not in updates:
+            raw = budget["amount"].replace(",", "")
+            if len(raw.partition(".")[0]) > 12:
+                return None
+            amount = Decimal(raw) * (1000 if budget["scale"] else 1)
+            updates["budget"] = amount
+            if previous_trip.requirements.priority is None:
+                updates["priority"] = "cheapest"
+        elif mode and "preferred_modes" not in updates:
+            updates["preferred_modes"] = [_MODE_ALIASES[mode["mode"].casefold()]]
+        else:
+            return None
+    focus: TripFocusKind = "mode" if "preferred_modes" in updates else "budget"
+    return previous_trip.requirements.model_copy(deep=True, update=updates), focus
 
 
 def _notice(code: NoticeCode, language: Language, **params: object) -> Notice:
@@ -169,6 +230,7 @@ def _apply_smart_intent(
     user_prompt: str,
     previous_trip: TripResponse | None,
     now: datetime,
+    preserve_trip_preferences: bool = False,
 ) -> tuple[list[Notice], list[Notice]]:
     previous_language = previous_trip.language if previous_trip is not None else None
     requirements.language = detect_language(
@@ -204,12 +266,17 @@ def _apply_smart_intent(
     ):
         blocking.append(_notice("identical_places", language))
 
-    trip_type, reason, stay_nights = _trip_type(
-        requirements,
-        user_prompt,
-        previous_trip=previous_trip,
-        chain_returns_to_origin=chain_returns_to_origin,
-    )
+    if preserve_trip_preferences:
+        trip_type, reason, stay_nights = (
+            requirements.trip_type, requirements.trip_type_reason, requirements.stay_nights,
+        )
+    else:
+        trip_type, reason, stay_nights = _trip_type(
+            requirements,
+            user_prompt,
+            previous_trip=previous_trip,
+            chain_returns_to_origin=chain_returns_to_origin,
+        )
     requirements.trip_type = trip_type
     requirements.trip_type_reason = reason
     requirements.stay_nights = stay_nights
@@ -255,7 +322,8 @@ def _apply_smart_intent(
     ):
         notices.append(_notice("hotel_nights_required", language))
 
-    _preferences(requirements, user_prompt, previous_trip)
+    if not preserve_trip_preferences:
+        _preferences(requirements, user_prompt, previous_trip)
     return _dedupe_notices(blocking), _dedupe_notices(notices)
 
 
@@ -291,15 +359,53 @@ def build_intent_node(
     now_provider: Callable[[], datetime] = india_now,
 ) -> Any:
     async def intent_node(state: TravelState) -> dict[str, Any]:
-        requirements = await intent_model.extract_requirements(
-            user_prompt=state["user_prompt"],
-            previous_trip=state["previous_trip"],
+        user_prompt = state["user_prompt"]
+        previous_trip = state["previous_trip"]
+        chat_text = " ".join(user_prompt.casefold().split()).strip("!?. ,।")
+        preference_edit = _trip_preference_edit(chat_text, previous_trip)
+        response_focus: TripFocusKind | None = None
+        language = (
+            "hinglish"
+            if chat_text in _HINGLISH_CHECK_INS or chat_text in {"namaste", "नमस्ते"}
+            else detect_language(
+                user_prompt, previous=previous_trip.language if previous_trip else None
+            )
         )
+        if _GREETING.fullmatch(chat_text):
+            requirements: TripRequirements | ConversationalReply = ConversationalReply(
+                message("assistant.greeting", language)
+            )
+        elif _CHECK_IN.fullmatch(chat_text) or chat_text in _HINGLISH_CHECK_INS:
+            requirements = ConversationalReply(message("assistant.check_in", language))
+        elif chat_text in {"thanks", "thank you", "thanks a lot", "shukriya", "dhanyavaad"}:
+            if chat_text in {"shukriya", "dhanyavaad"}:
+                language = "hinglish"
+            requirements = ConversationalReply(message("assistant.thanks", language))
+        elif preference_edit is not None:
+            requirements, response_focus = preference_edit
+        else:
+            requirements = await intent_model.extract_requirements(
+                user_prompt=user_prompt,
+                previous_trip=previous_trip,
+            )
+        if isinstance(requirements, ConversationalReply):
+            return {
+                "final_response": TripResponse(
+                    trip_id=state["trip_id"],
+                    status="completed",
+                    requirements=TripRequirements(language=language),
+                    assistant_reply=requirements.text,
+                    language=language,
+                    feasible=None,
+                    budget=empty_budget(),
+                ),
+            }
         blocking, notices = _apply_smart_intent(
             requirements,
             user_prompt=state["user_prompt"],
             previous_trip=state["previous_trip"],
             now=now_provider(),
+            preserve_trip_preferences=preference_edit is not None,
         )
         all_notices = [*blocking, *notices]
         assumptions = [
@@ -333,6 +439,7 @@ def build_intent_node(
             }
         return {
             "requirements": requirements,
+            "response_focus": response_focus,
             "status": "completed",
             "warnings": [
                 item.message for item in notices if item.severity == "info"

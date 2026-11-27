@@ -1,10 +1,14 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { TripResultView } from '../features/itinerary/TripResultView.tsx'
 import sampleTripJson from '../test-fixtures/trip.sample.json'
 import type { AttractionOption, BookingLink, TripResponse } from '../types/trip.ts'
 import {
   attractionDisplay,
+  drivingDirectionsUrl,
   groupNotices,
-  hotelBookingLinks,
+  hotelStayResults,
   isTripResponse,
   orderedTransportGroups,
   safeBookingGroups,
@@ -12,6 +16,8 @@ import {
   transportBookingLinks,
   tripLanguage,
   tripType,
+  tripVerificationLabel,
+  upcomingWeather,
 } from './tripResult.ts'
 
 function fixtureTrip(): TripResponse {
@@ -47,6 +53,128 @@ function booking(overrides: Partial<BookingLink>): BookingLink {
 }
 
 describe('trip result helpers', () => {
+  it('distinguishes a listed segment from a checked trip', () => {
+    const flight = {
+      ...fixtureTrip().transport_options.find((option) => option.mode === 'flight')!,
+      availability: 'listed_in_search' as const,
+    }
+    const road = { ...flight, mode: 'road' as const, origin: 'Jewar', destination: 'Govardhan' }
+    const trip = minimalTrip({
+      language: 'hinglish', feasible: null,
+      connecting_routes: [{
+        origin: 'Hyderabad', destination: 'Govardhan', local_airport_code: null, local_station_code: 'GDO',
+        trains: [], flights: [{
+          hub_code: 'DXN', hub_name: 'Noida International Airport', distance_to_destination_km: '74.2',
+          segments: [flight, road], road_fallback: road,
+        }],
+      }],
+    })
+    expect(tripVerificationLabel(trip)).toBe('Service listed hai · transfer check baaki')
+    expect(tripVerificationLabel({ ...trip, feasible: true })).toBe('Route checks pass hue')
+    expect(tripVerificationLabel({ ...trip, connecting_routes: [] })).toBe('Trip estimate')
+  })
+
+  it('shows Flight, Train, Bus and By road even when only connecting rail data is available', () => {
+    const train = {
+      ...fixtureTrip().transport_options.find((option) => option.mode === 'train')!,
+      origin: 'Hyderabad', destination: 'Mathura', destination_hub_code: 'MTJ',
+    }
+    const road = { ...train, mode: 'road' as const, origin: 'Mathura', destination: 'Goverdhan' }
+    const trip = minimalTrip({
+      connecting_routes: [{
+        origin: 'Hyderabad', destination: 'Goverdhan', local_airport_code: null, local_station_code: 'GDO',
+        flights: [],
+        trains: [{
+          hub_code: 'MTJ', hub_name: 'Mathura Junction', distance_to_destination_km: '21',
+          segments: [train, road], road_fallback: road,
+        }],
+      }],
+    })
+    const html = renderToStaticMarkup(createElement(TripResultView, { trip }))
+    const modes = Array.from(html.matchAll(/<section aria-label="(Flight|Train|Bus|By road)">/g), (match) => match[1])
+    expect(modes).toEqual(['Flight', 'Train', 'Bus', 'By road'])
+    expect(html).toContain('Mathura Junction (MTJ)')
+    expect(html).toContain('Local station: GDO')
+    expect(html).toContain('origin=Mathura&amp;destination=Goverdhan')
+    const focusedHtml = renderToStaticMarkup(createElement(TripResultView, {
+      trip: {
+        ...trip,
+        requirements: { ...trip.requirements, preferred_modes: ['train'] },
+        response_focus: { kind: 'mode', modes: ['train'] },
+      },
+    }))
+    expect(focusedHtml).toContain('aria-label="Train"')
+    expect(focusedHtml).toContain('Mathura Junction (MTJ)')
+    expect(focusedHtml).not.toMatch(/aria-label="(Flight|Bus|By road)"/)
+    expect(focusedHtml).not.toContain('Trip summary')
+  })
+
+  it('shows the ₹5,000 shortlist without repeating the full report or ₹9,320 flight', () => {
+    const trip = fixtureTrip()
+    const flight = trip.transport_options.find((option) => option.mode === 'flight')!
+    const bus = { ...flight, mode: 'bus' as const, price: { ...flight.price, amount: '3001' } }
+    const focused: TripResponse = {
+      ...trip,
+      requirements: { ...trip.requirements, budget: '5000' },
+      response_focus: { kind: 'budget', modes: ['bus'] },
+      transport_options: [{ ...flight, price: { ...flight.price, amount: '9320' } }, bus],
+      mode_comparison: [{
+        ...trip.mode_comparison[0],
+        mode: 'bus',
+        total_price: { ...trip.mode_comparison[0].total_price, amount: null, amount_min: '3651', amount_max: '4401' },
+      }],
+    }
+    const html = renderToStaticMarkup(createElement(TripResultView, { trip: focused }))
+    expect(html).toContain('aria-label="Bus"')
+    expect(html).toContain('₹5,000')
+    expect(html).toContain('₹3,651 - ₹4,401')
+    expect(html).not.toMatch(/₹9,320|Trip summary|>Hotels<|>Attractions<|aria-label="(Flight|Train|By road)"/)
+
+    const empty = renderToStaticMarkup(createElement(TripResultView, {
+      trip: { ...focused, response_focus: { kind: 'budget', modes: [] } },
+    }))
+    expect(empty).toContain('₹5,000 ke andar koi matching trip estimate nahi mila.')
+    expect(empty).not.toContain('aria-label="Bus"')
+  })
+
+  it('opens a fixed Google Maps origin with encoded route fields', () => {
+    const url = new URL(drivingDirectionsUrl('Delhi & Old Delhi', 'Goa #1'))
+    expect(url.origin + url.pathname).toBe('https://www.google.com/maps/dir/')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      api: '1', origin: 'Delhi & Old Delhi', destination: 'Goa #1', travelmode: 'driving',
+    })
+  })
+
+  it('keeps one hotel summary and all booking links for the same stay', () => {
+    const trip = fixtureTrip()
+    const hotel = trip.hotels[0]
+    const summary = {
+      destination: hotel.destination, check_in: hotel.check_in, check_out: hotel.check_out,
+      average_nightly: '1000.00', minimum_nightly: '900', maximum_nightly: '1100',
+      sample_count: 2, basis: 'estimate' as const, price_type: 'estimate' as const,
+      sources: ['tier_assumption'], observed_at: null, fetched_at: null,
+    }
+    const hotelLink = booking({
+      mode: 'hotel', origin: null, destination: hotel.destination, date: hotel.check_in,
+      leg_index: null, stay_index: 0, check_in: hotel.check_in, check_out: hotel.check_out,
+    })
+    const rows = hotelStayResults({
+      ...trip, hotel_price_summaries: [summary],
+      booking_links: [hotelLink, { ...hotelLink, provider: 'OYO', url: 'https://www.oyorooms.com/' }],
+    })
+    expect(rows).toHaveLength(1)
+    expect(rows[0].summary?.average_nightly).toBe('1000.00')
+    expect(rows[0].links).toHaveLength(2)
+  })
+
+  it('shows only dates after today in India when reopening a saved trip', () => {
+    const trip = fixtureTrip()
+    const now = new Date('2026-11-10T19:00:00Z')
+    expect(upcomingWeather(trip, now).map((forecast) => forecast.date)).toEqual(['2026-11-12'])
+    expect(upcomingWeather(trip, new Date('2026-11-12T00:00:00Z'))).toEqual([])
+    expect(upcomingWeather(minimalTrip(), now)).toEqual([])
+  })
+
   it('accepts the complete backend JSON fixture and exposes its nested contract', () => {
     const value: unknown = structuredClone(sampleTripJson)
     expect(isTripResponse(value)).toBe(true)
@@ -126,7 +254,7 @@ describe('trip result helpers', () => {
     expect(transportBookingLinks(trip, 'train', trainLink.origin!, trainLink.destination, trainLink.date).map((link) => link.provider)).toEqual(['IRCTC'])
     expect(transportBookingLinks(trip, 'flight', flightLink.origin!, flightLink.destination, flightLink.date).map((link) => link.provider)).toEqual(['Flight Provider'])
     expect(transportBookingLinks(trip, 'bus', trainLink.origin!, trainLink.destination, trainLink.date)).toEqual([])
-    expect(hotelBookingLinks(trip, 0).map((link) => link.provider)).toEqual(['Hotel Provider'])
+    expect(hotelStayResults(trip).flatMap((stay) => stay.links.map((link) => link.provider))).toEqual(['Hotel Provider'])
   })
 
   it('hides stub attractions and returns a destination fallback with source reason', () => {

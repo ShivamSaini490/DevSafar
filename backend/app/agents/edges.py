@@ -6,7 +6,7 @@ from app.core.constants import MAX_PLANNING_RETRIES
 
 
 def after_intent(state: TravelState) -> Literal["research", "end"]:
-    return "end" if state["status"] == "needs_clarification" else "research"
+    return "end" if state["final_response"] is not None else "research"
 
 
 def after_validation(state: TravelState) -> Literal["planning", "response"]:

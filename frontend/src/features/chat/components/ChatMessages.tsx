@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { AlertTriangle } from 'lucide-react'
 import { useEffect, useRef } from 'react'
+import type { ReactNode } from 'react'
 import type { PlannerMessage, TripSummary } from '../../../types/chat.ts'
 import { TripResultView } from '../../itinerary/TripResultView.tsx'
 
@@ -17,13 +18,14 @@ function Message({ message, onFillFollowup }: { message: PlannerMessage; onFillF
     return <p className="ml-10 self-end whitespace-pre-wrap rounded-2xl rounded-br-md bg-teal px-4 py-2.5 text-white">{message.content}</p>
   }
 
+  const trip = message.trip?.assistant_reply ? null : message.trip
   return (
     <div className="mr-6 flex flex-col gap-2">
       <p className="whitespace-pre-wrap rounded-2xl rounded-bl-md bg-paper px-4 py-2.5 text-ink-soft">{message.content}</p>
-      {message.trip && !message.trip.notices?.length && (
+      {trip && !trip.notices?.length && (
         <>
-          <p className="eyebrow !text-[11px] text-teal">{tripStatusLabel(message.trip)}</p>
-          {message.trip.warnings.map((warning) => (
+          <p className="eyebrow !text-[11px] text-teal">{tripStatusLabel(trip)}</p>
+          {trip.warnings.map((warning) => (
             <p key={warning} className="flex gap-2 rounded-xl bg-amber/20 px-3 py-2 text-sm text-ink-soft">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
               {warning}
@@ -31,7 +33,7 @@ function Message({ message, onFillFollowup }: { message: PlannerMessage; onFillF
           ))}
         </>
       )}
-      {message.trip && <TripResultView trip={message.trip} onFillFollowup={onFillFollowup} />}
+      {trip && <TripResultView trip={trip} onFillFollowup={onFillFollowup} />}
     </div>
   )
 }
@@ -39,11 +41,12 @@ function Message({ message, onFillFollowup }: { message: PlannerMessage; onFillF
 interface ChatMessagesProps {
   messages: PlannerMessage[]
   isSending: boolean
+  loadingIndicator?: ReactNode
   error: string | null
   onFillFollowup?: (text: string) => void
 }
 
-export function ChatMessages({ messages, isSending, error, onFillFollowup }: ChatMessagesProps) {
+export function ChatMessages({ messages, isSending, loadingIndicator, error, onFillFollowup }: ChatMessagesProps) {
   const endRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -56,7 +59,7 @@ export function ChatMessages({ messages, isSending, error, onFillFollowup }: Cha
         <Message key={message.id} message={message} onFillFollowup={onFillFollowup} />
       ))}
 
-      {isSending && (
+      {isSending && (loadingIndicator ?? (
         <div className="mr-6 rounded-2xl rounded-bl-md bg-paper px-4 py-3">
           <div className="h-1 overflow-hidden rounded-full bg-line">
             <motion.div
@@ -65,9 +68,9 @@ export function ChatMessages({ messages, isSending, error, onFillFollowup }: Cha
               transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
             />
           </div>
-          <p className="mt-2 text-sm text-muted">Researching, planning and validating your trip. This can take up to a minute.</p>
+          <p className="mt-2 text-sm text-muted">Preparing your reply…</p>
         </div>
-      )}
+      ))}
 
       {error && (
         <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">

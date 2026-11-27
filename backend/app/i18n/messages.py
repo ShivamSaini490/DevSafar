@@ -46,6 +46,42 @@ NoticeCode = Literal[
 ]
 
 MESSAGES: dict[str, dict[Language, str]] = {
+    "assistant.greeting": {
+        "en": "Hi! Where would you like to go? I can help you compare routes or plan a trip.",
+        "hinglish": "Namaste! Aap kahan jana chahte hain? Main routes compare karne aur trip plan karne mein madad kar sakta hoon.",
+    },
+    "assistant.check_in": {
+        "en": "I'm doing well, thanks for asking! How are you?",
+        "hinglish": "Main theek hoon, shukriya! Aap kaise hain?",
+    },
+    "assistant.thanks": {
+        "en": "You're welcome!",
+        "hinglish": "Koi baat nahi!",
+    },
+    "assistant.one_way": {
+        "en": "Here are your one-way options from {origin} to {destination} on {date}. {cost_sentence}",
+        "hinglish": "{date} ko {origin} se {destination} jaane ke one-way options yahan hain. {cost_sentence}",
+    },
+    "assistant.one_way_mode": {
+        "en": "Here are the {mode} options from {origin} to {destination} on {date}. {cost_sentence}",
+        "hinglish": "{date} ko {origin} se {destination} ke {mode} options yahan hain. {cost_sentence}",
+    },
+    "assistant.mode_focus": {
+        "en": "Requested mode: {mode}. {summary}",
+        "hinglish": "Aapka chosen mode: {mode}. {summary}",
+    },
+    "assistant.cost.budget_fit": {
+        "en": "the estimate fits your budget",
+        "hinglish": "estimate aapke budget mein fit hai",
+    },
+    "assistant.cost.budget_range": {
+        "en": "only the lower end fits your budget",
+        "hinglish": "sirf lower estimate budget mein fit hai",
+    },
+    "assistant.cost.budget_over": {
+        "en": "even the lower estimate exceeds your budget",
+        "hinglish": "lower estimate bhi aapke budget se zyada hai",
+    },
     "assistant.summary": {
         "en": "Feasibility: {feasibility}. Main reason: {reason}. {cost_sentence}",
         "hinglish": "Feasibility: {feasibility}. Main reason: {reason}. {cost_sentence}",
@@ -226,16 +262,16 @@ MESSAGES: dict[str, dict[Language, str]] = {
         "hinglish": "Computed return arrival required return deadline miss karti hai.",
     },
     "notice.budget_exceeded": {
-        "en": "The known subtotal exceeds the requested budget.",
-        "hinglish": "Known subtotal requested budget se zyada hai.",
+        "en": "The known or estimated minimum exceeds the requested budget.",
+        "hinglish": "Known ya estimated minimum requested budget se zyada hai.",
     },
     "notice.infeasible": {
         "en": "The current plan is infeasible under the known constraints.",
         "hinglish": "Current plan known constraints ke under feasible nahi hai.",
     },
     "notice.requested_mode_unavailable": {
-        "en": "The requested {mode} option is not estimable, so another estimable mode is recommended.",
-        "hinglish": "Requested {mode} option estimate nahi ho pa raha, isliye doosra estimable mode recommend kiya hai.",
+        "en": "A complete estimate for {mode} is unavailable. Check the listed routes and connections.",
+        "hinglish": "{mode} ka complete estimate available nahi hai. Listed routes aur connections check karein.",
     },
     "notice.train_numbers_needed": {
         "en": "A verified train fare endpoint is unavailable; train prices remain formula estimates.",
@@ -256,6 +292,18 @@ MESSAGES: dict[str, dict[Language, str]] = {
     "recommendation.no_estimable_mode": {
         "en": "No mode has enough distance data for a recommendation.",
         "hinglish": "Recommendation ke liye kisi mode ka distance data enough nahi hai.",
+    },
+    "recommendation.budget_fit": {
+        "en": "This mode's estimated trip range fits the budget.",
+        "hinglish": "Is mode ka estimated trip range budget mein fit hai.",
+    },
+    "recommendation.budget_range": {
+        "en": "Only the lower end of this estimate fits the budget.",
+        "hinglish": "Is estimate ka sirf lower end budget mein fit hai.",
+    },
+    "recommendation.budget_over": {
+        "en": "The lowest eligible estimate is above the budget.",
+        "hinglish": "Sabse kam eligible estimate bhi budget se zyada hai.",
     },
     "recommendation.deadline_cheapest": {
         "en": "Cheapest estimated mode that meets the return deadline.",
@@ -394,6 +442,10 @@ MESSAGES: dict[str, dict[Language, str]] = {
     "booking.flight_caveat": {
         "en": "Flights may require the nearest airport; verify availability for this city.",
         "hinglish": "Flight ke liye nearest airport chahiye ho sakta hai; is city ki availability verify karein.",
+    },
+    "booking.search_provider": {
+        "en": "Search on {provider}",
+        "hinglish": "{provider} par search karein",
     },
     "booking.search_irctc": {
         "en": "Search trains on IRCTC",

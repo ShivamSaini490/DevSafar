@@ -1,6 +1,6 @@
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from functools import lru_cache
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from app.core.config import Settings
-from app.i18n.messages import Language, message
+from app.i18n.messages import MESSAGES, Language, message
 from app.schemas.common import PriceQuote
 from app.schemas.hotel import HotelOption
 from app.schemas.transport import RouteLeg, TransportOption
@@ -671,7 +671,8 @@ class FareEstimator:
         known = [
             comparison
             for comparison in comparisons
-            if comparison.transport_price.amount_min is not None
+            if (comparison.transport_price.amount_min is not None
+                or comparison.transport_price.amount is not None)
             and comparison.duration_minutes_max is not None
         ]
         if not known:
@@ -681,12 +682,38 @@ class FareEstimator:
         preferred = [
             item for item in known if item.mode in requirements.preferred_modes
         ]
+        if requirements.preferred_modes and not preferred:
+            return None, message("recommendation.no_estimable_mode", requirements.language)
         candidates = preferred or known
         meeting = [
             comparison
             for comparison in candidates
             if comparison.meets_deadline_estimate is True
         ]
+        if requirements.budget is not None:
+            budget = requirements.budget
+
+            def budget_rank(comparison: ModeComparison) -> tuple[int, Decimal, Decimal]:
+                quote = comparison.total_price
+                low = quote.amount if quote.amount is not None else quote.amount_min
+                high = quote.amount if quote.amount is not None else quote.amount_max
+                if low is None or high is None:
+                    return 3, Decimal("Infinity"), Decimal(comparison.duration_minutes_max or 0)
+                band = 0 if high <= budget else 1 if low <= budget else 2
+                duration = Decimal(comparison.duration_minutes_max or 0)
+                if band < 2 and requirements.priority == "fastest":
+                    return band, duration, low
+                return band, low, duration
+
+            selected = min(meeting or candidates, key=budget_rank)
+            band = budget_rank(selected)[0]
+            key = (
+                "recommendation.budget_fit" if band == 0
+                else "recommendation.budget_range" if band == 1
+                else "recommendation.budget_over" if band == 2
+                else "recommendation.no_estimable_mode"
+            )
+            return selected.mode, message(key, requirements.language)
         if meeting:
             prefer_cheapest = requirements.priority != "fastest"
             selected = min(
@@ -737,6 +764,62 @@ class FareEstimator:
             "recommendation.deadline_missed", requirements.language
         )
 
+    def reselect_priced_plan(
+        self, plan: FareEstimatePlan, *, requirements: TripRequirements, road_legs: list[RouteLeg]
+    ) -> FareEstimatePlan:
+        # Multi-day mode changes can change hotel nights. Keep their budget selection on
+        # the stay-aware estimate, while allowing an explicit mode to become unavailable.
+        short_trip = (
+            requirements.trip_type == "one_way" and requirements.start_date == requirements.end_date
+        )
+        if not requirements.preferred_modes and (requirements.budget is None or not short_trip):
+            return plan
+        selected, note = self._recommend(plan.mode_comparison, requirements)
+        if not short_trip and selected is not None and selected != plan.recommended_mode:
+            return plan
+        recommendation_text = {
+            message(key, requirements.language) for key in MESSAGES if key.startswith("recommendation.")
+        }
+        comparisons = [
+            item.model_copy(update={
+                "recommended": item.mode == selected if selected is not None else None,
+                "notes": [
+                    *(text for text in item.notes if text not in recommendation_text),
+                    *([note] if item.mode == selected else []),
+                ],
+            })
+            for item in plan.mode_comparison
+        ]
+        warnings = [
+            text for text in plan.warnings
+            if text not in recommendation_text and text not in {
+                message("notice.requested_mode_unavailable", requirements.language, mode=mode)
+                for mode in requirements.preferred_modes
+            }
+        ]
+        if selected is None:
+            warnings.append(
+                message("notice.requested_mode_unavailable", requirements.language,
+                        mode=requirements.preferred_modes[0])
+                if requirements.preferred_modes else note
+            )
+        if selected == plan.recommended_mode:
+            return replace(plan, mode_comparison=comparisons, warnings=warnings)
+        options_by_mode: dict[EstimateMode, list[TransportOption]] = {
+            mode: [option for option in plan.transport_options if option.mode == mode]
+            for mode in ("flight", "train", "bus", "road")
+        }
+        return replace(
+            plan,
+            recommended_mode=selected,
+            mode_comparison=comparisons,
+            warnings=warnings,
+            route_legs=self._recommended_legs(
+                selected, requirements=requirements, road_legs=road_legs,
+                options_by_mode=options_by_mode,
+            ),
+        )
+
     def _recommended_legs(
         self,
         recommended_mode: EstimateMode | None,
@@ -764,7 +847,11 @@ class FareEstimator:
         for source, option, travel_date in zip(
             road_legs, selected_options, travel_dates, strict=True
         ):
-            duration = option.duration_minutes_max
+            has_schedule = option.time_source == "search_result"
+            duration = (
+                option.duration_minutes if has_schedule and option.duration_minutes is not None
+                else option.duration_minutes_max
+            )
             legs.append(
                 RouteLeg(
                     origin=option.origin,
@@ -773,12 +860,15 @@ class FareEstimator:
                     duration_minutes=duration,
                     duration_minutes_min=option.duration_minutes_min,
                     duration_minutes_max=option.duration_minutes_max,
-                    duration_source="distance_formula",
-                    travel_date=travel_date,
+                    duration_source=option.provider if has_schedule else "distance_formula",
+                    travel_date=option.travel_date if has_schedule else travel_date,
                     distance_km=option.distance_km,
                     great_circle_distance_km=source.great_circle_distance_km,
-                    departure_at=None,
-                    arrival_at=None,
+                    departure_at=option.departure_at if has_schedule else None,
+                    arrival_at=option.arrival_at if has_schedule else None,
+                    time_source=option.time_source if has_schedule else None,
+                    airline=option.airline if has_schedule else None,
+                    stops=option.stops if has_schedule else None,
                     price=option.price.model_copy(deep=True),
                 )
             )

@@ -55,6 +55,7 @@ _TRIP_REQUIREMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
+        "assistant_reply": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "origin": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "destinations": {"type": "array", "items": {"type": "string"}},
         "start_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
@@ -94,6 +95,7 @@ _TRIP_REQUIREMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
         "ambiguities": {"type": "array", "items": {"type": "string"}},
     },
     "required": [
+        "assistant_reply",
         "origin",
         "destinations",
         "start_date",
@@ -200,10 +202,15 @@ class AttractionExtractionResult:
     external_calls: int
 
 
+@dataclass(frozen=True, slots=True)
+class ConversationalReply:
+    text: str
+
+
 class IntentModel(Protocol):
     async def extract_requirements(
         self, *, user_prompt: str, previous_trip: TripResponse | None
-    ) -> TripRequirements: ...
+    ) -> TripRequirements | ConversationalReply: ...
 
 
 class AttractionExtractor(Protocol):
@@ -729,11 +736,17 @@ def _parse_requirements(
     *,
     current_date: date,
     user_prompt: str,
-) -> TripRequirements:
+) -> TripRequirements | ConversationalReply:
     if isinstance(result, TripRequirements):
         return result
     if isinstance(result, str):
         result = json.loads(result)
+    if isinstance(result, Mapping):
+        payload = dict(result)
+        reply = payload.pop("assistant_reply", None)
+        if isinstance(reply, str) and reply.strip():
+            return ConversationalReply(reply.strip()[:1200])
+        result = payload
     normalized = _normalize_requirement_payload(
         result,
         current_date=current_date,
@@ -774,7 +787,7 @@ class GroqIntentModel:
 
     async def extract_requirements(
         self, *, user_prompt: str, previous_trip: TripResponse | None
-    ) -> TripRequirements:
+    ) -> TripRequirements | ConversationalReply:
         if not self.settings.groq_configured:
             raise IntentModelFailure(
                 "Groq is not configured",
@@ -822,6 +835,14 @@ class GroqIntentModel:
                     error_message="Model output was not valid JSON",
                 ) from exc
             except Exception as exc:
+                if attempt == 0 and _is_json_validation_failure(_groq_error_details(exc)):
+                    if self._client is None:
+                        model = _build_structured_client(
+                            self.settings,
+                            _TRIP_REQUIREMENTS_OUTPUT_SCHEMA,
+                            force_json_object=True,
+                        )
+                    continue
                 raise _provider_failure(
                     exc,
                     settings=self.settings,

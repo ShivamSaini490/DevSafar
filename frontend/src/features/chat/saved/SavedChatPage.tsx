@@ -33,7 +33,7 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
   const [showProfile, setShowProfile] = useState(false)
   const [isClearing, setIsClearing] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const isEmpty = messages.length === 0 && !error
+  const isEmpty = messages.length === 0 && !error && !isSending
 
   function fillComposer(prompt: string) {
     setDraft(prompt)
@@ -98,10 +98,13 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
               ) : isEmpty ? (
                 <ChatWelcome onPick={fillComposer} />
               ) : (
-                <>
-                  {isSending && <PlanningStageProgress progress={progress} />}
-                  <ChatMessages messages={messages} isSending={isSending} error={error} onFillFollowup={fillComposer} />
-                </>
+                <ChatMessages
+                  messages={messages}
+                  isSending={isSending}
+                  loadingIndicator={<PlanningStageProgress progress={progress} />}
+                  error={error}
+                  onFillFollowup={fillComposer}
+                />
               )}
             </div>
           </section>

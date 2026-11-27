@@ -95,6 +95,40 @@ async def test_sync_saved_mode_remains_unchanged(
 
 
 @pytest.mark.asyncio
+async def test_saved_check_in_streams_and_saves_text_without_creating_a_trip(
+    client: AsyncClient, db_session: AsyncSession, valid_signup: dict[str, str],
+) -> None:
+    await _signup_login(client, valid_signup)
+    conversation_id = await _conversation(client)
+    url = f"/api/v1/conversations/{conversation_id}/messages"
+    started = await client.post(
+        f"{url}?async=true", json={"content": "how are you"}, headers=_csrf_headers(client),
+    )
+    assert started.status_code == 202
+    stream = await client.get(started.json()["events_url"])
+    events = [event for _, event in _sse_events(stream.text)]
+    assert all(event.get("stage") in (None, "intent") for event in events)
+    assert events[-1]["trip"]["assistant_reply"].startswith("I'm doing well")
+    assert await db_session.scalar(select(func.count(Trip.id))) == 0
+    assert await db_session.scalar(
+        select(Message.content).where(Message.role == "assistant")
+    ) == events[-1]["trip"]["assistant_reply"]
+    conversation_url = f"/api/v1/conversations/{conversation_id}"
+    before = (await client.get(conversation_url)).json()
+    assert before["title"] == "New trip"
+
+    search = await client.post(
+        f"{url}?async=true", json={"content": "Plan the example trip"}, headers=_csrf_headers(client),
+    )
+    assert search.status_code == 202
+    search_stream = await client.get(search.json()["events_url"])
+    assert _sse_events(search_stream.text)[-1][1]["event"] == "completed"
+    after = (await client.get(conversation_url)).json()
+    assert after["title"] == "Hyderabad → Puducherry → Rameshwaram"
+    assert after["expires_at"] == before["expires_at"]
+
+
+@pytest.mark.asyncio
 async def test_saved_async_stream_stages_resume_and_persists_result(
     client: AsyncClient,
     valid_signup: dict[str, str],
@@ -123,7 +157,7 @@ async def test_saved_async_stream_stages_resume_and_persists_result(
         ("intent", "started"),
         ("intent", "completed"),
         ("research", "started"),
-        ("research", "degraded"),
+        ("research", "completed"),
         ("planning", "started"),
         ("planning", "completed"),
         ("validation", "started"),
@@ -147,6 +181,9 @@ async def test_saved_async_stream_stages_resume_and_persists_result(
     stored = await client.get(f"/api/v1/trips/{body['trip_id']}")
     assert stored.status_code == 200
     assert stored.json()["trip_id"] == body["trip_id"]
+    history = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
+    assert history.status_code == 200
+    assert history.json()[-1]["trip"]["trip_id"] == body["trip_id"]
 
 
 @pytest.mark.asyncio
@@ -221,6 +258,29 @@ async def test_temporary_async_stream_binding_full_trip_and_no_postgres(
     assert await db_session.scalar(select(func.count(Message.id))) == 0
     assert await db_session.scalar(select(func.count(Trip.id))) == 0
     assert await db_session.scalar(select(func.count(Itinerary.id))) == 0
+
+
+@pytest.mark.asyncio
+async def test_temporary_greeting_keeps_the_previous_plan(
+    app: FastAPI, client: AsyncClient, settings: Settings,
+) -> None:
+    from app.services.temporary_chat_service import TemporaryChatService
+
+    service = TemporaryChatService(app.state.redis, settings, app.state.trip_planner)
+    session_id = secrets.token_urlsafe(32)
+    plan = await service.send_turn(
+        temp_session_id=session_id, temp_token=None, content="Plan a trip",
+    )
+    greeting = await service.send_turn(
+        temp_session_id=session_id, temp_token=plan.issued_token, content="how are you",
+    )
+    assert greeting.assistant_message.startswith("I'm doing well")
+    assert greeting.trip.assistant_reply == greeting.assistant_message
+    restored = await service.prepare_turn(
+        temp_session_id=session_id, temp_token=plan.issued_token,
+    )
+    assert restored.previous_trip is not None
+    assert restored.previous_trip.trip_id == plan.trip.trip_id
 
 
 class TimeoutPlanner:

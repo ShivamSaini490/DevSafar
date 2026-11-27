@@ -109,6 +109,33 @@ async def test_temporary_context_refreshes_ttl_and_is_bounded(
 
 
 @pytest.mark.asyncio
+async def test_temporary_budget_and_mode_followup_keeps_route(
+    client: AsyncClient, db_session: AsyncSession,
+) -> None:
+    session_id = _session_id()
+    first = await client.post(
+        "/api/v1/chat/temporary",
+        json={"temp_session_id": session_id, "content": "Plan my trip"},
+    )
+    assert first.status_code == 200
+    original = first.json()["trip"]["requirements"]
+    revised = await client.post(
+        "/api/v1/chat/temporary",
+        json={
+            "temp_session_id": session_id, "temp_token": first.json()["temp_token"],
+            "content": "mera budget ₹8,000 hai aur mujhe train se jana hai",
+        },
+    )
+    assert revised.status_code == 200, revised.text
+    trip = revised.json()["trip"]
+    assert trip["requirements"]["budget"] == "8000"
+    assert trip["requirements"]["preferred_modes"] == ["train"]
+    for field in ("origin", "destinations", "start_date", "end_date", "travelers", "return_deadline"):
+        assert trip["requirements"][field] == original[field]
+    assert await db_session.scalar(select(func.count(Trip.id))) == 0
+
+
+@pytest.mark.asyncio
 async def test_temporary_context_keeps_previous_language_for_short_followup(
     client: AsyncClient,
 ) -> None:

@@ -10,9 +10,9 @@ from app.i18n.messages import Language, NoticeCode, NoticeSeverity
 from app.schemas.attraction import AttractionOption
 from app.schemas.budget import BudgetBreakdown
 from app.schemas.common import BookingLink, DataSource, PriceQuote, StrictSchema
-from app.schemas.hotel import HotelOption
+from app.schemas.hotel import HotelOption, HotelPriceSummary, summarize_hotel_prices
 from app.schemas.itinerary import ItineraryDay
-from app.schemas.transport import RouteLeg, TransportOption
+from app.schemas.transport import ConnectingRoutes, RouteLeg, TransportOption
 from app.utils.datetime_utils import INDIA_TIME_ZONE
 
 TripStatus = Literal["needs_clarification", "completed", "failed"]
@@ -27,6 +27,7 @@ TripTypeReason = Literal[
 ]
 TravelMode = Literal["train", "flight", "bus", "road"]
 TravelPriority = Literal["cheapest", "fastest"]
+TripFocusKind = Literal["budget", "mode"]
 
 
 def canonical_place_name(value: str) -> str:
@@ -163,6 +164,11 @@ class WeatherForecast(StrictSchema):
     note: str | None = Field(default=None, min_length=1, max_length=300)
 
 
+class TripResponseFocus(StrictSchema):
+    kind: TripFocusKind
+    modes: list[TravelMode]
+
+
 class TripResponse(StrictSchema):
     trip_id: UUID
     status: TripStatus = Field(
@@ -172,6 +178,12 @@ class TripResponse(StrictSchema):
         )
     )
     requirements: TripRequirements
+    assistant_reply: str | None = Field(
+        default=None, min_length=1, max_length=1200, exclude_if=lambda value: value is None
+    )
+    response_focus: TripResponseFocus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     trip_type: TripType = "one_way"
     trip_type_reason: TripTypeReason = "default_one_way"
     language: Language = "en"
@@ -182,7 +194,13 @@ class TripResponse(StrictSchema):
     suggested_followups: list[str] = Field(default_factory=list)
     route_legs: list[RouteLeg] = Field(default_factory=list)
     transport_options: list[TransportOption] = Field(default_factory=list)
+    connecting_routes: list[ConnectingRoutes] = Field(
+        default_factory=list, exclude_if=lambda routes: not routes
+    )
     hotels: list[HotelOption] = Field(default_factory=list)
+    hotel_price_summaries: list[HotelPriceSummary] = Field(
+        default_factory=list, exclude_if=lambda summaries: not summaries
+    )
     attractions: list[AttractionOption] = Field(default_factory=list)
     itinerary_days: list[ItineraryDay] = Field(default_factory=list)
     budget: BudgetBreakdown
@@ -213,3 +231,9 @@ class TripResponse(StrictSchema):
         payload.setdefault("notices", [])
         payload.setdefault("weather", [])
         return payload
+
+    @model_validator(mode="after")
+    def populate_hotel_price_summaries(self) -> "TripResponse":
+        if self.hotels and not self.hotel_price_summaries:
+            self.hotel_price_summaries = summarize_hotel_prices(self.hotels)
+        return self

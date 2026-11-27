@@ -1,16 +1,23 @@
-from datetime import date, datetime
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 
 from app.agents.graph import LangGraphTripPlanner
+from app.agents.nodes.validation_node import validation_node
+from app.agents.state import TravelState
 from app.core.config import Settings
 from app.core.security import utc_now
 from app.integrations.base import ProviderBundle
+from app.schemas.budget import empty_budget
 from app.schemas.common import PriceQuote
 from app.schemas.transport import RouteLeg
 from app.schemas.trip import TripRequirements, TripResponse
+from app.services.budget_service import BudgetService
+from app.services.chat_service import summarize_trip
 from app.services.fare_estimator import FareEstimator
 from app.services.route_service import ordered_route_stops
 from app.utils.datetime_utils import INDIA_TIME_ZONE
@@ -110,6 +117,77 @@ def test_flight_without_airport_mapping_is_unknown(settings: Settings) -> None:
     assert all(item.price.amount is None for item in flights)
     assert all(item.price.amount_min is None for item in flights)
     assert all("nearest airport must be checked" in (item.note or "") for item in flights)
+
+    requested = requirements.model_copy(update={"preferred_modes": ["flight"]})
+    focused = FareEstimator(settings).build(
+        requirements=requested, road_legs=legs, fetched_at=FIXED_NOW,
+    )
+    assert focused.recommended_mode is None
+    assert not any(item.recommended for item in focused.mode_comparison)
+
+
+def test_budget_prefers_full_fit_when_prices_are_refreshed(settings: Settings) -> None:
+    requirements = _requirements().model_copy(update={
+        "budget": Decimal("10000"), "trip_type": "one_way", "return_to_origin": False,
+        "end_date": date(2026, 11, 9),
+    })
+    legs = _road_legs(requirements)
+    estimator = FareEstimator(settings)
+    plan = estimator.build(requirements=requirements, road_legs=legs, fetched_at=FIXED_NOW)
+    ranges = {"train": (4000, 16000), "bus": (7000, 9000), "flight": (11000, 13000), "road": (14000, 17000)}
+    updated = [
+        row.model_copy(update={
+            "total_price": row.total_price.model_copy(
+                update={"amount_min": Decimal(ranges[row.mode][0]), "amount_max": Decimal(ranges[row.mode][1])}
+            ),
+        })
+        for row in plan.mode_comparison
+    ]
+    priced = estimator.reselect_priced_plan(
+        replace(plan, mode_comparison=updated), requirements=requirements, road_legs=legs,
+    )
+    assert priced.recommended_mode == "bus"
+    assert [row.mode for row in priced.mode_comparison if row.recommended] == ["bus"]
+    assert all(leg.mode == "bus" for leg in priced.route_legs)
+
+    requested_train = requirements.model_copy(update={"preferred_modes": ["train"]})
+    train = estimator.reselect_priced_plan(
+        replace(plan, mode_comparison=updated), requirements=requested_train, road_legs=legs,
+    )
+    assert train.recommended_mode == "train"
+
+
+@pytest.mark.asyncio
+async def test_unpriced_preference_does_not_validate_the_road_fallback() -> None:
+    requirements = _requirements().model_copy(update={
+        "trip_type": "one_way", "return_to_origin": False, "start_date": FIXED_NOW.date(),
+        "end_date": FIXED_NOW.date(),
+    })
+    road = _road_legs(requirements)[0].model_copy(update={
+        "departure_at": FIXED_NOW, "arrival_at": FIXED_NOW + timedelta(hours=16),
+    })
+    state = cast(TravelState, {
+        "requirements": requirements, "route_options": [road], "budget_breakdown": empty_budget(),
+        "warnings": [], "notices": [], "attractions": [], "hotels": [], "transport_options": [],
+    })
+    assert (await validation_node(state))["feasible"] is True
+    state["requirements"] = requirements.model_copy(update={"preferred_modes": ["flight"]})
+    assert (await validation_node(state))["feasible"] is None
+
+
+def test_budget_reply_does_not_present_partial_cost_as_trip_total() -> None:
+    response = TripResponse(
+        trip_id=uuid4(), status="completed", feasible=None,
+        requirements=_requirements().model_copy(update={"budget": Decimal("5000")}),
+        budget=BudgetService.build_estimated_range(
+            comparison=None, hotel_total_min=Decimal("0"), hotel_total_max=Decimal("0"),
+            food_total_min=Decimal("300"), food_total_max=Decimal("600"),
+            local_transport_total_min=Decimal("0"), local_transport_total_max=Decimal("0"),
+            attractions=[], fetched_at=FIXED_NOW,
+        ),
+    )
+    assert "Cost estimate is unavailable" in summarize_trip(response)
+    assert "Estimated range is INR" not in summarize_trip(response)
 
 
 def test_deadline_selects_cheapest_meeting_mode_else_fastest(settings: Settings) -> None:

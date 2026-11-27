@@ -108,7 +108,11 @@ class OutboundFlights:
 
 
 class FakeHotels:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
     async def search(self, **_kwargs: object) -> HotelProviderResult:
+        self.calls.append(_kwargs)
         return HotelProviderResult(
             observed_at=NOW,
             options=tuple(
@@ -515,12 +519,13 @@ async def test_browser_regression_plain_trip_searches_only_one_way(
     del client
     configured = _settings(settings)
     flights = OutboundFlights()
+    hotels = FakeHotels()
     engine = PriceEngine(
         configured,
         app.state.redis,
         app.state.db_session_factory,
         flights=flights,  # type: ignore[arg-type]
-        hotels=FakeHotels(),  # type: ignore[arg-type]
+        hotels=hotels,  # type: ignore[arg-type]
         now_provider=lambda: NOW,
     )
     response = await LangGraphTripPlanner(
@@ -537,10 +542,13 @@ async def test_browser_regression_plain_trip_searches_only_one_way(
 
     assert len(flights.calls) == 1
     assert flights.calls[0]["outbound_date"] == date(2026, 11, 3)
-    assert int(await app.state.redis.get("price:serpapi:month:2026-11")) == 1
+    assert len(hotels.calls) == 1
+    assert hotels.calls[0]["check_in"] == date(2026, 11, 3)
+    assert hotels.calls[0]["check_out"] == date(2026, 11, 4)
+    assert int(await app.state.redis.get("price:serpapi:month:2026-11")) == 2
     assert int(
         await app.state.redis.get(f"price:serpapi:trip:{response.trip_id}")
-    ) == 1
+    ) == 2
     assert response.trip_type == "one_way"
     assert response.trip_type_reason == "default_one_way"
     assert response.requirements.end_date == date(2026, 11, 3)
@@ -555,7 +563,7 @@ async def test_browser_regression_plain_trip_searches_only_one_way(
         for leg in flight_legs
     )
     assert response.feasible is None
-    assert any(item.code == "no_return_deadline" for item in response.notices)
+    assert all(item.code != "no_return_deadline" for item in response.notices)
 
     formula_options = [
         option for option in response.transport_options if option.mode in {"road", "train", "bus"}
@@ -586,15 +594,19 @@ async def test_browser_regression_plain_trip_searches_only_one_way(
         }
     ) == 1
     assert all(
-        hotel.availability == "unknown"
+        hotel.availability == "listed_in_search"
         and hotel.check_in == hotel.check_out
         and hotel.nightly_price.price_unit == "one room per night"
         and hotel.total_price.price_type == "unknown"
         for hotel in response.hotels
     )
-    assert "serpapi_hotels" not in {source.name for source in response.data_sources}
+    summary, = response.hotel_price_summaries
+    assert summary.average_nightly == Decimal("3833.33")
+    assert summary.basis == "search_results"
+    assert "serpapi_hotels" in {source.name for source in response.data_sources}
+    assert "Hotels" not in {category.name for category in response.budget.categories}
     hotel_links = [link for link in response.booking_links if link.mode == "hotel"]
-    assert len(hotel_links) == 1
+    assert len(hotel_links) == 5
 
     numeric_categories = [
         category

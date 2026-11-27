@@ -159,6 +159,8 @@ export interface RouteLeg {
 export interface TransportOption {
   origin: string
   destination: string
+  origin_hub_code?: string
+  destination_hub_code?: string
   mode: TransportMode
   provider: string
   duration_minutes: number | null
@@ -369,6 +371,8 @@ export interface WeatherForecast {
 }
 
 export interface TripResponse {
+  assistant_reply?: string | null
+  response_focus?: { kind: 'budget' | 'mode'; modes: TravelMode[] } | null
   trip_id: string
   status: TripStatus
   requirements: TripRequirements
@@ -382,7 +386,9 @@ export interface TripResponse {
   suggested_followups: string[]
   route_legs: RouteLeg[]
   transport_options: TransportOption[]
+  connecting_routes?: ConnectingRoutes[]
   hotels: HotelOption[]
+  hotel_price_summaries?: HotelPriceSummary[]
   attractions: AttractionOption[]
   itinerary_days: ItineraryDay[]
   budget: BudgetBreakdown
@@ -391,4 +397,36 @@ export interface TripResponse {
   booking_links: BookingLink[]
   mode_comparison: ModeComparison[]
   weather: WeatherForecast[]
+}
+
+export interface ConnectionAlternative {
+  hub_code: string
+  hub_name: string
+  distance_to_destination_km: DecimalString
+  segments: TransportOption[]
+  road_fallback: TransportOption
+}
+
+export interface ConnectingRoutes {
+  origin: string
+  destination: string
+  local_airport_code: string | null
+  local_station_code: string | null
+  flights: ConnectionAlternative[]
+  trains: ConnectionAlternative[]
+}
+
+export interface HotelPriceSummary {
+  destination: string
+  check_in: IsoDate
+  check_out: IsoDate
+  average_nightly: DecimalString | null
+  minimum_nightly: DecimalString | null
+  maximum_nightly: DecimalString | null
+  sample_count: number
+  basis: 'search_results' | 'recorded_rates' | 'estimate' | null
+  price_type: PriceType
+  sources: string[]
+  observed_at: string | null
+  fetched_at: string | null
 }

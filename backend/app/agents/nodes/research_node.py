@@ -62,6 +62,14 @@ def build_research_node(
             fetched_at,
             attractions=attractions,
         )
+        if providers.maps_source_name == "osrm" and (
+            not route_legs or any(leg.duration_minutes is None for leg in route_legs)
+        ):
+            sources = [
+                source.model_copy(update={"status": "degraded", "reason": "provider_error"})
+                if source.name in {"osrm", "osrm+fuel_formula"} else source
+                for source in sources
+            ]
         destination_tips: list[DestinationTip] = []
         rag_queries = 0
         if settings.rag_enabled:

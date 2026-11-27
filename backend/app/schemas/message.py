@@ -29,6 +29,7 @@ class MessageResponse(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     language: Language | None = None
+    trip: TripResponse | None = Field(default=None, exclude_if=lambda value: value is None)
     created_at: datetime
 
 

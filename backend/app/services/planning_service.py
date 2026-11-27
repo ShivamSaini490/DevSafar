@@ -367,7 +367,9 @@ class AsyncPlanningService:
                     owner_id=owner_id,
                     trip=trip,
                 )
-            await self.streams.publish_completed(trip_id)
+            await self.streams.publish_completed(
+                trip_id, trip=trip if trip.assistant_reply is not None else None
+            )
         except AppError as exc:
             await self.streams.publish_failed(
                 trip_id,

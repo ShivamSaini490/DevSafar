@@ -317,6 +317,32 @@ use. Set `PRICE_HISTORY_ENABLED=false` to disable storing new provider results.
 | `WEATHER_ENABLED` | `false` | Enables WeatherAPI with Open-Meteo fallback. |
 | `WEATHER_CACHE_TTL_SECONDS` | `3600` | Exact destination/date forecast cache TTL. |
 
+### Connecting routes
+
+When a trip leg lacks a mapped local airport or railway station, the response can
+include up to three nearby airport or station alternatives. Airports are ranked
+within 350 km and stations within 150 km by straight-line distance to the
+destination's mapped reference point. A road transfer links the airport to a
+station before the onward train. When the destination does not have a mapped
+station, a road leg connects the arrival station to the destination. Road
+directions are also available as a fallback.
+
+The offline airport snapshot uses Indian locations marked for scheduled service in
+[OurAirports](https://ourairports.com/data/) (public domain). Station coordinates
+come from [DataMeet Indian Railways](https://github.com/datameet/railways) (CC0).
+The curated JSON catalogs override matching codes, including the
+[Indian Railways North Central zone stations](https://indianrailways.gov.in/station_name.pdf)
+and [Noida International Airport](https://www.niairport.in/en/passengers/transport/transport/public-transport)
+transfer to Palwal. A catalog entry is a geographic candidate. It cannot confirm
+current passenger service. Refresh both snapshots explicitly with
+`python scripts/refresh_connection_catalog.py` from the backend directory.
+
+For places without catalog coordinates, set `MAPS_PROVIDER=osm` to use the
+configured geocoder. The existing flight and rail providers are used when
+configured and within their existing limits. Search results apply to individual
+segments. Alternatives do not establish connection feasibility, guaranteed fares,
+or a through ticket, and they do not change the selected trip budget.
+
 ## Known limitations
 
 - Hotel results are labelled stubs unless an approved provider is configured.

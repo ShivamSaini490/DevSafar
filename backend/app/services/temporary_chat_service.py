@@ -148,8 +148,9 @@ class TemporaryChatService:
                 TemporaryMessage(role="assistant", content=assistant_summary),
             )
         )
-        messages = self._bounded_messages(messages, trip)
-        serialized = self._serialize_context(messages, trip)
+        previous_trip = prepared.previous_trip if trip.assistant_reply is not None else trip
+        messages = self._bounded_messages(messages, previous_trip)
+        serialized = self._serialize_context(messages, previous_trip)
         await self.redis.set(
             self._context_key(temp_session_id, prepared.token),
             serialized,
@@ -168,7 +169,7 @@ class TemporaryChatService:
         return f"{TEMPORARY_CHAT_KEY_PREFIX}:{digest}"
 
     def _bounded_messages(
-        self, messages: list[TemporaryMessage], trip: TripResponse
+        self, messages: list[TemporaryMessage], trip: TripResponse | None
     ) -> list[TemporaryMessage]:
         bounded = messages[-self.settings.temporary_chat_max_messages :]
         if bounded and bounded[0]["role"] == "assistant":
@@ -184,11 +185,16 @@ class TemporaryChatService:
         return bounded
 
     @staticmethod
-    def _serialize_context(messages: list[TemporaryMessage], trip: TripResponse) -> str:
+    def _serialize_context(messages: list[TemporaryMessage], trip: TripResponse | None) -> str:
+        # Alternatives are rebuilt from the route and do not need to consume tab context.
+        previous = (
+            trip.model_dump(mode="json", exclude={"connecting_routes"})
+            if trip is not None else None
+        )
         return json.dumps(
             {
                 "messages": messages,
-                "previous_trip": trip.model_dump(mode="json"),
+                "previous_trip": previous,
             },
             separators=(",", ":"),
             ensure_ascii=False,

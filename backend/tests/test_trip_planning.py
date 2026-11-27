@@ -212,14 +212,127 @@ async def test_saved_chat_persists_trip_and_versioned_follow_up(
     assert follow_up.status_code == 201, follow_up.text
     assert follow_up.json()["trip"]["requirements"]["budget"] == "5000"
     assert fake_intent_model.calls[-1][1] is not None
-    assert await db_session.scalar(select(func.count(Trip.id))) == 2
-    assert await db_session.scalar(select(func.count(Itinerary.id))) == 2
+    mode_turn = await client.post(
+        f"/api/v1/conversations/{conversation_id}/messages",
+        json={"content": "mujhe train se jana hai"},
+        headers=_csrf_headers(client),
+    )
+    assert mode_turn.status_code == 201
+    assert mode_turn.json()["trip"]["requirements"]["budget"] == "5000"
+    assert mode_turn.json()["trip"]["requirements"]["preferred_modes"] == ["train"]
+    assert len(fake_intent_model.calls) == 2
+    assert await db_session.scalar(select(func.count(Trip.id))) == 3
+    assert await db_session.scalar(select(func.count(Itinerary.id))) == 3
     versions = list(
         (
             await db_session.scalars(select(Itinerary.version).order_by(Itinerary.version.asc()))
         ).all()
     )
-    assert versions == [1, 2]
+    assert versions == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_saved_chat_jaipur_budget_then_train_followups(
+    app: FastAPI, client: AsyncClient, settings: Settings, valid_signup: dict[str, str]
+) -> None:
+    completion = FakeIntentCompletionClient(
+        {"origin": "Hyderabad", "destinations": ["Jaipur"], "start_date": "29 Nov 2026"}
+    )
+    _install_groq_intent_model(app, settings, completion, api_key="placeholder-key")
+    await _signup_and_login(client, valid_signup)
+    headers = _csrf_headers(client)
+    conversation = await client.post("/api/v1/conversations", json={}, headers=headers)
+    url = f"/api/v1/conversations/{conversation.json()['id']}/messages"
+
+    trips = []
+    for prompt in (
+        "mujhe hyderabad se jaipur jana hai kl",
+        "mera budget sirf 5000 hai",
+        "main train se jana chahta hu",
+    ):
+        turn = await client.post(url, json={"content": prompt}, headers=headers)
+        assert turn.status_code == 201, turn.text
+        assert turn.json()["trip"]["status"] == "completed"
+        trips.append(turn.json()["trip"])
+
+    initial, budget, train = trips
+    assert "response_focus" not in initial
+    assert budget["requirements"]["budget"] == train["requirements"]["budget"] == "5000"
+    assert budget["response_focus"]["kind"] == "budget"
+    assert budget["response_focus"]["modes"]
+    assert "flight" not in budget["response_focus"]["modes"]
+    assert train["response_focus"] == {"kind": "mode", "modes": ["train"]}
+    for field in ("origin", "destinations", "start_date"):
+        assert train["requirements"][field] == initial["requirements"][field]
+    assert completion.calls == 1
+
+    history = await client.get(url)
+    assert history.status_code == 200
+    assert [
+        entry["trip"].get("response_focus")
+        for entry in history.json() if entry.get("trip")
+    ] == [None, budget["response_focus"], train["response_focus"]]
+
+
+@pytest.mark.asyncio
+async def test_first_search_names_saved_chat_once_and_restores_legacy_title(
+    app: FastAPI, client: AsyncClient, settings: Settings, valid_signup: dict[str, str],
+) -> None:
+    completions = FakeIntentCompletionClient(
+        {"origin": "hyderabad", "destinations": ["delhi"], "start_date": "03/11/2026"},
+        {"origin": "hyderabad", "destinations": ["goa"], "start_date": "04/11/2026"},
+    )
+    _install_groq_intent_model(app, settings, completions, api_key="placeholder-key")
+    await _signup_and_login(client, valid_signup)
+    headers = _csrf_headers(client)
+    created = await client.post("/api/v1/conversations", json={}, headers=headers)
+    url = f"/api/v1/conversations/{created.json()['id']}"
+
+    for prompt in ("Find travel from Hyderabad to Delhi", "Find travel from Hyderabad to Goa"):
+        turn = await client.post(f"{url}/messages", json={"content": prompt}, headers=headers)
+        assert turn.status_code == 201
+        assert (await client.get(url)).json()["title"] == "Hyderabad → Delhi"
+
+    for title, expected in (("New trip", "Hyderabad → Delhi"), ("My notes", "My notes")):
+        renamed = await client.patch(url, json={"title": title}, headers=headers)
+        assert renamed.status_code == 200
+        reply = await client.post(
+            f"{url}/messages", json={"content": "how are you"}, headers=headers,
+        )
+        assert reply.status_code == 201
+        assert (await client.get(url)).json()["title"] == expected
+    assert completions.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_general_answer_retries_provider_json_rejection(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initial = FakeIntentCompletionClient(
+        FakeGroqBadRequest({"error": {"code": "json_validate_failed"}})
+    )
+    fallback = FakeIntentCompletionClient(
+        {"assistant_reply": "A hostel often has shared rooms and common areas."}
+    )
+
+    def build_client(
+        _settings: Settings, _schema: dict[str, Any], *, force_json_object: bool = False,
+    ) -> FakeIntentCompletionClient:
+        return fallback if force_json_object else initial
+
+    monkeypatch.setattr("app.agents.llm._build_structured_client", build_client)
+    configured = _configured_groq_settings(settings, api_key="placeholder-key")
+    planner = LangGraphTripPlanner(configured)
+    response = await planner.run(
+        conversation_id=None,
+        user_prompt="How is a hostel different from a hotel?",
+        previous_trip=None,
+        chat_mode="temporary",
+    )
+
+    assert response.assistant_reply == "A hostel often has shared rooms and common areas."
+    assert not response.route_legs
+    assert initial.calls == fallback.calls == 1
 
 
 @pytest.mark.asyncio

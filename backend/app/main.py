@@ -194,7 +194,14 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
                 )
             weather_http: SafeProviderHttpClient | None = None
             weather_provider: WeatherProvider | None = None
-            weather_geocoder: OsmMapsProvider | None = None
+            osm_maps_provider: OsmMapsProvider | None = None
+            if settings.maps_provider == "osm" or settings.weather_enabled:
+                assert provider_http_client is not None
+                osm_maps_provider = OsmMapsProvider(
+                    settings,
+                    redis,
+                    client=provider_http_client,
+                )
             if settings.weather_enabled:
                 assert provider_http_client is not None
                 weather_http = SafeProviderHttpClient(
@@ -205,11 +212,6 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
                     auth_circuit_minutes=10,
                 )
                 weather_provider = WeatherProvider(settings, weather_http, weather_http)
-                weather_geocoder = OsmMapsProvider(
-                    settings,
-                    redis,
-                    client=provider_http_client,
-                )
             price_engine = PriceEngine(
                 settings,
                 redis,
@@ -231,7 +233,7 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
                 ),
                 buses=(ApifyBusProvider(settings, apify_http) if apify_http is not None else None),
                 weather=weather_provider,
-                geocode=weather_geocoder.geocode if weather_geocoder is not None else None,
+                geocode=osm_maps_provider.geocode if osm_maps_provider is not None else None,
             )
             if settings.tavily_configured:
                 attraction_extractor = GroqAttractionExtractor(
@@ -240,12 +242,7 @@ def _lifespan(settings: Settings) -> Callable[[FastAPI], AbstractAsyncContextMan
                 )
 
             if settings.maps_provider == "osm":
-                assert provider_http_client is not None
-                osm_maps_provider = OsmMapsProvider(
-                    settings,
-                    redis,
-                    client=provider_http_client,
-                )
+                assert osm_maps_provider is not None
 
                 def provider_factory(fetched_at: datetime) -> ProviderBundle:
                     bundle = ProviderBundle.stubs(fetched_at).with_maps(

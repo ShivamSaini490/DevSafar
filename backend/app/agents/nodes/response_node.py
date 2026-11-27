@@ -1,7 +1,9 @@
+import asyncio
 from typing import Any
 
 from app.agents.state import TravelState
 from app.core.config import Settings
+from app.core.security import utc_now
 from app.i18n.messages import (
     NOTICE_DEFINITIONS,
     Language,
@@ -10,8 +12,19 @@ from app.i18n.messages import (
     notice_code_for_message,
 )
 from app.schemas.budget import empty_budget
-from app.schemas.trip import Notice, TripResponse, TripStatus
+from app.schemas.trip import (
+    ModeComparison,
+    Notice,
+    TravelMode,
+    TripFocusKind,
+    TripRequirements,
+    TripResponse,
+    TripResponseFocus,
+    TripStatus,
+)
 from app.services.booking_service import BookingService
+from app.services.connecting_routes import build_connecting_routes
+from app.services.price_engine import PriceEngine
 
 
 def _notice(code: NoticeCode, language: Language, **params: object) -> Notice:
@@ -33,7 +46,37 @@ def _notice_for_text(text: str, language: Language) -> Notice:
     )
 
 
-def build_response_node(settings: Settings) -> Any:
+def _followup_focus(
+    kind: TripFocusKind | None,
+    requirements: TripRequirements,
+    comparisons: list[ModeComparison],
+) -> TripResponseFocus | None:
+    if kind is None:
+        return None
+    if kind == "mode":
+        return TripResponseFocus(kind=kind, modes=requirements.preferred_modes)
+    within_budget: list[TravelMode] = []
+    possible: list[TravelMode] = []
+    cap = requirements.budget
+    if cap is not None:
+        for comparison in comparisons:
+            if requirements.preferred_modes and comparison.mode not in requirements.preferred_modes:
+                continue
+            if comparison.meets_deadline_estimate is False:
+                continue
+            quote = comparison.total_price
+            low = quote.amount if quote.amount is not None else quote.amount_min
+            high = quote.amount if quote.amount is not None else quote.amount_max
+            if low is None or high is None:
+                continue
+            if high <= cap:
+                within_budget.append(comparison.mode)
+            elif low <= cap:
+                possible.append(comparison.mode)
+    return TripResponseFocus(kind=kind, modes=within_budget or possible)
+
+
+def build_response_node(settings: Settings, *, price_engine: PriceEngine | None = None) -> Any:
     booking_service = BookingService(settings)
 
     async def response_node(state: TravelState) -> dict[str, Any]:
@@ -60,10 +103,34 @@ def build_response_node(settings: Settings) -> Any:
             for source in state["provider_sources"]
         ]
         status: TripStatus = "failed" if state["status"] == "failed" else "completed"
+        connections = await build_connecting_routes(
+            requirements, state["route_options"],
+            fetched_at=state["fetched_at"] or utc_now(),
+            geocode=price_engine.geocode if price_engine is not None else None,
+            transport_options=state["transport_options"],
+        )
+        if price_engine is not None:
+            alternatives = [item for route in connections for item in [*route.trains, *route.flights]]
+            segments = [segment for item in alternatives for segment in item.segments]
+            if segments:
+                try:
+                    async with asyncio.timeout(min(8, settings.graph_timeout_seconds / 4)):
+                        enriched = await price_engine.enrich_connection_segments(
+                            trip_id=state["trip_id"], requirements=requirements, segments=segments
+                        )
+                except TimeoutError:
+                    pass  # Hub and road alternatives still work without provider enrichment.
+                else:
+                    results = iter(enriched)
+                    for alternative in alternatives:
+                        alternative.segments = [next(results) for _ in alternative.segments]
         response = TripResponse(
             trip_id=state["trip_id"],
             status=status,
             requirements=requirements,
+            response_focus=_followup_focus(
+                state.get("response_focus"), requirements, state["mode_comparison"]
+            ),
             trip_type=requirements.trip_type,
             trip_type_reason=requirements.trip_type_reason,
             language=language,
@@ -74,6 +141,7 @@ def build_response_node(settings: Settings) -> Any:
             suggested_followups=state["suggested_followups"],
             route_legs=state["route_options"],
             transport_options=state["transport_options"],
+            connecting_routes=connections,
             hotels=state["hotels"],
             attractions=state["attractions"],
             itinerary_days=state["itinerary"],

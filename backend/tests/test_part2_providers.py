@@ -284,29 +284,13 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
     assert fallback.attribution and "CC BY 4.0" in fallback.attribution
 
 
-def test_weather_report_dates_follow_trip_length_rules() -> None:
+@pytest.mark.parametrize("trip_days", [1, 2, 3])
+def test_weather_report_dates_are_upcoming_for_any_trip_length(trip_days: int) -> None:
     today = date(2026, 11, 7)
-    one_day = TripRequirements(
-        destinations=["Delhi"], start_date=today, end_date=today
+    trip = TripRequirements(
+        destinations=["Delhi"], start_date=today, end_date=today + timedelta(days=trip_days - 1)
     )
-    two_days = TripRequirements(
-        destinations=["Delhi"], start_date=today, end_date=today + timedelta(days=1)
-    )
-    three_days = TripRequirements(
-        destinations=["Delhi"], start_date=today, end_date=today + timedelta(days=2)
-    )
-
-    assert _weather_report_dates(one_day, today=today) == [
-        date(2026, 11, 6),
-        date(2026, 11, 7),
-        date(2026, 11, 8),
-    ]
-    assert _weather_report_dates(two_days, today=today) == [
-        date(2026, 11, 7),
-        date(2026, 11, 8),
-        date(2026, 11, 9),
-    ]
-    assert _weather_report_dates(three_days, today=today) == [
+    assert _weather_report_dates(trip, today=today) == [
         date(2026, 11, 8),
         date(2026, 11, 9),
         date(2026, 11, 10),
@@ -595,9 +579,6 @@ async def test_bus_monthly_budget_blocks_call_and_uses_formula(
 
 
 class _FallbackWeather:
-    async def weatherapi_history(self, **_kwargs: object) -> WeatherProviderResult:
-        raise ProviderFailure("timeout", "fixture timeout")
-
     async def weatherapi_forecast(self, **_kwargs: object) -> WeatherProviderResult:
         raise ProviderFailure("timeout", "fixture timeout")
 
@@ -615,13 +596,13 @@ class _FallbackWeather:
 
 
 @pytest.mark.asyncio
-async def test_weather_engine_beyond_window_and_open_meteo_fallback(
+async def test_weather_engine_upcoming_dates_and_open_meteo_fallback(
     app: FastAPI,
     client: AsyncClient,
     settings: Settings,
 ) -> None:
     del client
-    now = datetime(2026, 11, 6, tzinfo=UTC)
+    now = datetime(2026, 11, 6, 19, tzinfo=UTC)  # Already November 7 in India.
 
     async def geocode(_destination: str) -> GeoPoint:
         return GeoPoint(lat=Decimal("28.61"), lon=Decimal("77.21"))
@@ -642,7 +623,7 @@ async def test_weather_engine_beyond_window_and_open_meteo_fallback(
     rows, tried, _warnings = await engine._enrich_weather(
         TripRequirements(destinations=["Delhi"], start_date=now.date())
     )
-    assert len(rows) == 3
+    assert [row.date for row in rows] == [date(2026, 11, day) for day in (8, 9, 10)]
     assert all(row.source == "Open-Meteo" for row in rows)
     assert all(row.status == "live_search_result" for row in rows)
     assert tried[-1] == "Open-Meteo"

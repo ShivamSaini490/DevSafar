@@ -1,6 +1,7 @@
 
 from datetime import date
 from typing import Literal, Protocol
+from urllib.parse import urlsplit
 
 from app.i18n.messages import message
 from app.schemas.common import BookingLink
@@ -15,6 +16,24 @@ FLIGHT_NOTICE = (
     f"{BOOKING_NOTICE} "
     "Flights may require the nearest airport; verify availability for this city."
 )
+TRANSPORT_SEARCH_PAGES = (
+    ("Skyscanner", "flight", "https://www.skyscanner.co.in/"),
+    ("Paytm", "flight", "https://tickets.paytm.com/flights/"),
+    ("Flipkart / Cleartrip", "flight", "https://www.cleartrip.com/flights"),
+    ("MakeMyTrip", "flight", "https://www.makemytrip.com/flights/"),
+    ("ixigo", "flight", "https://www.ixigo.com/flights"),
+    ("IRCTC", "train", "https://www.irctc.co.in/nget/train-search"),
+    ("MakeMyTrip", "train", "https://www.makemytrip.com/railways/"),
+    ("AbhiBus", "bus", "https://www.abhibus.com/"),
+    ("redBus", "bus", "https://www.redbus.in/"),
+)
+HOTEL_SEARCH_PAGES = (
+    ("Goibibo", "https://www.goibibo.com/hotels/"),
+    ("OYO", "https://www.oyorooms.com/"),
+    ("MakeMyTrip", "https://www.makemytrip.com/hotels/"),
+    ("ixigo", "https://www.ixigo.com/hotels"),
+    ("Booking.com", "https://www.booking.com/"),
+)
 
 
 class BookingProvider(Protocol):
@@ -28,6 +47,9 @@ class BookingProvider(Protocol):
 
 class OfficialSearchPageBookingProvider:
     """Build provider search-page redirects without invented query parameters."""
+
+    def __init__(self, *, allowed_hosts: frozenset[str]) -> None:
+        self.allowed_hosts = allowed_hosts
 
     def links(
         self,
@@ -49,43 +71,11 @@ class OfficialSearchPageBookingProvider:
             )
             if travel_date is None:
                 continue
-            specs: tuple[tuple[str, str, str, str], ...] = (
-                (
-                    "IRCTC",
-                    "train",
-                    message("booking.search_irctc", requirements.language),
-                    "https://www.irctc.co.in/nget/train-search",
-                ),
-                (
-                    "MakeMyTrip",
-                    "train",
-                    message("booking.search_makemytrip_train", requirements.language),
-                    "https://www.makemytrip.com/railways/",
-                ),
-                (
-                    "redBus",
-                    "bus",
-                    message("booking.search_redbus", requirements.language),
-                    "https://www.redbus.in/",
-                ),
-                (
-                    "MakeMyTrip",
-                    "flight",
-                    message("booking.search_makemytrip_flight", requirements.language),
-                    "https://www.makemytrip.com/flights/",
-                ),
-                (
-                    "Google Flights",
-                    "flight",
-                    message("booking.search_google_flights", requirements.language),
-                    "https://www.google.com/travel/flights",
-                ),
-            )
             links.extend(
                 self._link(
                     provider=provider,
                     mode=mode,
-                    label=label,
+                    label=message("booking.search_provider", requirements.language, provider=provider),
                     url=url,
                     origin=leg.origin,
                     destination=leg.destination,
@@ -93,32 +83,42 @@ class OfficialSearchPageBookingProvider:
                     leg_index=leg_index,
                     note=(flight_notice if mode == "flight" else booking_notice),
                 )
-                for provider, mode, label, url in specs
+                for provider, mode, url in TRANSPORT_SEARCH_PAGES
+                if urlsplit(url).hostname in self.allowed_hosts
             )
+        stays: list[tuple[str, date, date | None, int | None]] = []
         seen_stays: set[tuple[str, date, date]] = set()
-        for stay_index, hotel in enumerate(hotels):
+        for hotel_index, hotel in enumerate(hotels):
             if hotel.destination.casefold() == "en route":
                 continue
             stay = (hotel.destination.casefold(), hotel.check_in, hotel.check_out)
             if stay in seen_stays:
                 continue
             seen_stays.add(stay)
-            links.append(
+            stays.append((hotel.destination, hotel.check_in, hotel.check_out, hotel_index))
+        if requirements.start_date is not None:
+            covered = {destination.casefold() for destination, *_ in stays}
+            for destination in requirements.destinations:
+                if destination.casefold() not in covered:
+                    stays.append((destination, requirements.start_date, None, None))
+                    covered.add(destination.casefold())
+        for destination, search_date, check_out, stay_index in stays:
+            links.extend(
                 self._link(
-                    provider="Booking.com",
+                    provider=provider,
                     mode="hotel",
-                    label=message(
-                        "booking.search_booking_hotels", requirements.language
-                    ),
-                    url="https://www.booking.com/",
+                    label=message("booking.search_provider", requirements.language, provider=provider),
+                    url=url,
                     origin=None,
-                    destination=hotel.destination,
-                    travel_date=hotel.check_in,
+                    destination=destination,
+                    travel_date=search_date,
                     stay_index=stay_index,
-                    check_in=hotel.check_in,
-                    check_out=hotel.check_out,
+                    check_in=search_date if stay_index is not None else None,
+                    check_out=check_out,
                     note=booking_notice,
                 )
+                for provider, url in HOTEL_SEARCH_PAGES
+                if urlsplit(url).hostname in self.allowed_hosts
             )
         return links
 

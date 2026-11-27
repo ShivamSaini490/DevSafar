@@ -139,10 +139,9 @@ async def list_messages(
     limit: Annotated[int, Query(ge=1, le=50)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[MessageResponse]:
-    messages = await ChatService(db).list_messages(
+    return await ChatService(db).list_messages(
         conversation_id=conversation_id,
         owner_id=context.user.id,
         limit=limit,
         offset=offset,
     )
-    return [MessageResponse.model_validate(item) for item in messages]

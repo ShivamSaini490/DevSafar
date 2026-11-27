@@ -6,6 +6,15 @@ Hinglish output is intentionally Roman script.
 
 | Key | English (`en`) | Roman Hinglish (`hinglish`) |
 |---|---|---|
+| `assistant.greeting` | Hi! Where would you like to go? I can help you compare routes or plan a trip. | Namaste! Aap kahan jana chahte hain? Main routes compare karne aur trip plan karne mein madad kar sakta hoon. |
+| `assistant.check_in` | I'm doing well, thanks for asking! How are you? | Main theek hoon, shukriya! Aap kaise hain? |
+| `assistant.thanks` | You're welcome! | Koi baat nahi! |
+| `assistant.one_way` | Here are your one-way options from {origin} to {destination} on {date}. {cost_sentence} | {date} ko {origin} se {destination} jaane ke one-way options yahan hain. {cost_sentence} |
+| `assistant.one_way_mode` | Here are the {mode} options from {origin} to {destination} on {date}. {cost_sentence} | {date} ko {origin} se {destination} ke {mode} options yahan hain. {cost_sentence} |
+| `assistant.mode_focus` | Requested mode: {mode}. {summary} | Aapka chosen mode: {mode}. {summary} |
+| `assistant.cost.budget_fit` | the estimate fits your budget | estimate aapke budget mein fit hai |
+| `assistant.cost.budget_range` | only the lower end fits your budget | sirf lower estimate budget mein fit hai |
+| `assistant.cost.budget_over` | even the lower estimate exceeds your budget | lower estimate bhi aapke budget se zyada hai |
 | `assistant.summary` | Feasibility: {feasibility}. Main reason: {reason}. {cost_sentence} | Feasibility: {feasibility}. Main reason: {reason}. {cost_sentence} |
 | `assistant.feasibility.yes` | yes | haan |
 | `assistant.feasibility.no` | no | nahi |
@@ -56,14 +65,17 @@ Hinglish output is intentionally Roman script.
 | `notice.no_deadline` | No return deadline given; feasibility not evaluated | Return deadline nahi diya; feasibility evaluate nahi ki gayi |
 | `notice.unknown_prices` | Some prices are unknown and must be verified before booking. | Kuch prices unknown hain; booking se pehle verify karein. |
 | `notice.deadline_missed` | The computed return arrival misses the required return deadline. | Computed return arrival required return deadline miss karti hai. |
-| `notice.budget_exceeded` | The known subtotal exceeds the requested budget. | Known subtotal requested budget se zyada hai. |
+| `notice.budget_exceeded` | The known or estimated minimum exceeds the requested budget. | Known ya estimated minimum requested budget se zyada hai. |
 | `notice.infeasible` | The current plan is infeasible under the known constraints. | Current plan known constraints ke under feasible nahi hai. |
-| `notice.requested_mode_unavailable` | The requested {mode} option is not estimable, so another estimable mode is recommended. | Requested {mode} option estimate nahi ho pa raha, isliye doosra estimable mode recommend kiya hai. |
+| `notice.requested_mode_unavailable` | A complete estimate for {mode} is unavailable. Check the listed routes and connections. | {mode} ka complete estimate available nahi hai. Listed routes aur connections check karein. |
 | `notice.train_numbers_needed` | A verified train fare endpoint is unavailable; train prices remain formula estimates. | Verified train fare endpoint available nahi hai; train prices formula estimates hi hain. |
 | `notice.weather_too_far` | Forecast not available that far ahead. | Itni door ki date ka forecast available nahi hai. |
 | `notice.weather_stale` | Showing a recent current-conditions snapshot, not a forecast. | Recent current-conditions snapshot dikha raha hoon, forecast nahi. |
 | `notice.unofficial_bus_source` | Bus results use an unofficial scraped listing; verify with the operator. | Bus results unofficial scraped listing se hain; operator ke saath verify karein. |
 | `recommendation.no_estimable_mode` | No mode has enough distance data for a recommendation. | Recommendation ke liye kisi mode ka distance data enough nahi hai. |
+| `recommendation.budget_fit` | This mode's estimated trip range fits the budget. | Is mode ka estimated trip range budget mein fit hai. |
+| `recommendation.budget_range` | Only the lower end of this estimate fits the budget. | Is estimate ka sirf lower end budget mein fit hai. |
+| `recommendation.budget_over` | The lowest eligible estimate is above the budget. | Sabse kam eligible estimate bhi budget se zyada hai. |
 | `recommendation.deadline_cheapest` | Cheapest estimated mode that meets the return deadline. | Return deadline meet karne wala sabse sasta estimated mode. |
 | `recommendation.deadline_fastest` | Fastest estimated mode that meets the return deadline. | Return deadline meet karne wala sabse fast estimated mode. |
 | `recommendation.no_deadline_cheapest` | Cheapest estimated mode; no return deadline was provided. | Sabse sasta estimated mode; return deadline nahi diya gaya. |
@@ -104,6 +116,7 @@ Hinglish output is intentionally Roman script.
 | `booking.opening_provider` | Opening a provider page is not a confirmed booking. | Provider page kholna confirmed booking nahi hai. |
 | `booking.flight_caveat` | Flights may require the nearest airport; verify availability for this city. | Flight ke liye nearest airport chahiye ho sakta hai; is city ki availability verify karein. |
 | `booking.search_irctc` | Search trains on IRCTC | IRCTC par Train search karein |
+| `booking.search_provider` | Search on {provider} | {provider} par search karein |
 | `booking.search_makemytrip_train` | Search trains on MakeMyTrip | MakeMyTrip par Train search karein |
 | `booking.search_redbus` | Search buses on redBus | redBus par Bus search karein |
 | `booking.search_makemytrip_flight` | Search flights on MakeMyTrip | MakeMyTrip par Flight search karein |

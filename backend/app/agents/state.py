@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from uuid import UUID
 
 from app.core.tracing import ChatMode
@@ -13,6 +13,7 @@ from app.schemas.trip import (
     DestinationTip,
     ModeComparison,
     Notice,
+    TripFocusKind,
     TripRequirements,
     TripResponse,
     TripStatus,
@@ -27,6 +28,7 @@ class TravelState(TypedDict):
     user_prompt: str
     requirements: TripRequirements | None
     previous_trip: TripResponse | None
+    response_focus: NotRequired[TripFocusKind | None]
     route_options: list[RouteLeg]
     transport_options: list[TransportOption]
     hotels: list[HotelOption]

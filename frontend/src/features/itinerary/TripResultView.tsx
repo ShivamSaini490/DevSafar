@@ -1,9 +1,13 @@
 import type { ReactNode } from 'react'
+import { MapPinned } from 'lucide-react'
 import type {
   BookingLink,
   BudgetCategory,
+  ConnectionAlternative,
   NoticeSeverity,
   PriceQuote,
+  RouteLeg,
+  TransportOption,
   TripResponse,
 } from '../../types/trip.ts'
 import {
@@ -21,15 +25,20 @@ import { labelsFor } from '../../utils/labels.ts'
 import { safeHttpsUrl } from '../../utils/linkSafety.ts'
 import {
   attractionDisplay,
+  drivingDirectionsUrl,
   groupNotices,
-  hotelBookingLinks,
+  hotelStayResults,
   NOTICE_SEVERITIES,
   orderedTransportGroups,
   supplementalBudgetCategories,
   transportBookingLinks,
   tripLanguage,
   tripType,
+  tripVerificationLabel,
+  upcomingWeather,
 } from '../../utils/tripResult.ts'
+
+const DISPLAY_MODES = ['flight', 'train', 'bus', 'road'] as const
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -92,9 +101,10 @@ function providerFavicon(url: string): string | null {
 function BookingButtons({ links, trip }: { links: BookingLink[]; trip: TripResponse }) {
   const labels = labelsFor(tripLanguage(trip))
   if (links.length === 0) return <span className="text-muted">{labels.unavailable}</span>
+  const unique = [...new Map(links.map((link) => [link.url, link])).values()]
   return (
     <span className="flex flex-wrap gap-2">
-      {links.map((link) => {
+      {unique.map((link) => {
         const safe = safeHttpsUrl(link.url)
         if (!safe) return null
         const favicon = providerFavicon(safe)
@@ -109,13 +119,154 @@ function BookingButtons({ links, trip }: { links: BookingLink[]; trip: TripRespo
           >
             <span className="relative grid size-7 shrink-0 place-items-center overflow-hidden rounded-lg bg-mint text-xs font-bold text-teal-deep">
               {providerInitials(link.provider)}
-              {favicon && <img src={favicon} alt="" className="absolute inset-0 size-full bg-white object-contain" onError={(event) => event.currentTarget.remove()} />}
+              {favicon && <img src={favicon} alt="" loading="lazy" referrerPolicy="no-referrer" className="absolute inset-0 size-full bg-white object-contain" onError={(event) => { event.currentTarget.hidden = true }} />}
             </span>
             {link.provider}
           </a>
         )
       })}
     </span>
+  )
+}
+
+function DrivingMapLink({ origin, destination, label }: { origin: string; destination: string; label: string }) {
+  return (
+    <a href={drivingDirectionsUrl(origin, destination)} target="_blank" rel="noopener noreferrer"
+      className="mt-3 inline-flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2 font-medium text-teal hover:border-teal">
+      <MapPinned className="size-5 shrink-0" aria-hidden="true" />
+      <span>{label}<span className="block text-xs text-muted">{origin} → {destination}</span></span>
+    </a>
+  )
+}
+
+function TransportModesSection({ trip }: { trip: TripResponse }) {
+  const groups = orderedTransportGroups(trip)
+  const labels = labelsFor(tripLanguage(trip))
+  const hindi = tripLanguage(trip) === 'hinglish'
+  const focus = trip.response_focus
+  const modes = focus ? DISPLAY_MODES.filter((mode) => focus.modes.includes(mode)) : DISPLAY_MODES
+  const budgetFollowup = focus?.kind === 'budget'
+  const budgetCap = formatMoney(trip.requirements.budget)
+  const modeLabels = { flight: 'Flight', train: 'Train', bus: 'Bus', road: labels.byRoad }
+  const renderAlternative = (option: ConnectionAlternative) => {
+    const fallbackShown = option.segments.some((segment) =>
+      segment.mode === 'road' && segment.origin === option.road_fallback.origin
+      && segment.destination === option.road_fallback.destination,
+    )
+    return (
+      <article key={option.hub_code} className="rounded-xl bg-paper p-3 text-sm">
+        <p className="font-semibold">{option.hub_name} ({option.hub_code})</p>
+        <p className="text-muted">{option.distance_to_destination_km} km {hindi ? 'destination se (seedhi doori)' : 'from destination (straight line)'}</p>
+        <ol className="mt-2 space-y-2">
+          {option.segments.map((segment, index) => (
+              <li key={index}>
+                <p><span className="font-semibold capitalize">{segment.mode}</span> · {segment.origin}{segment.origin_hub_code && ` (${segment.origin_hub_code})`} → {segment.destination}{segment.destination_hub_code && ` (${segment.destination_hub_code})`}</p>
+                {segment.mode === 'road' ? (
+                  <DrivingMapLink origin={segment.origin} destination={segment.destination} label={labels.openDrivingMap} />
+                ) : (
+                  <>
+                    {(segment.train_name || segment.airline) && <p className="text-muted">{segment.train_name || segment.airline}{segment.train_number && ` (${segment.train_number})`}</p>}
+                    <p className="text-muted">
+                      {segment.time_source === 'search_result' || segment.availability === 'listed_in_search'
+                        ? labels.listedInSearch
+                        : segment.availability === 'unavailable'
+                          ? labels.unavailable
+                          : hindi ? 'Service verify karein' : 'Check service availability'}
+                    </p>
+                    {segment.departure_at && <p className="text-muted">{formatIndiaTime(segment.departure_at)}{segment.arrival_at && ` → ${formatIndiaTime(segment.arrival_at)}`}</p>}
+                    {segment.price.price_type !== 'unknown' && (
+                      <p><Price quote={segment.price} unavailable={labels.unavailable} /> · {segment.price.provider}</p>
+                    )}
+                  </>
+                )}
+              </li>
+          ))}
+        </ol>
+        {!fallbackShown && <DrivingMapLink origin={option.road_fallback.origin} destination={option.road_fallback.destination} label={hindi ? 'Road transfer ka backup' : 'Road transfer alternative'} />}
+      </article>
+    )
+  }
+  return (
+    <Section title={labels.transportOptions}>
+      {budgetFollowup && (
+        modes.length ? (
+          <ul className="space-y-1 text-sm text-muted">
+            <li>{labels.yourBudget}: {budgetCap}</li>
+            {trip.mode_comparison.filter(({ mode }) => modes.includes(mode)).map(({ mode, total_price }) => (
+              <li key={mode}>{modeLabels[mode]} · {hindi ? 'Trip ka estimate' : 'Estimated trip cost'}: <PlainPrice quote={total_price} unavailable={labels.unavailable} /></li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">{hindi ? `${budgetCap} ke andar koi matching trip estimate nahi mila.` : `No matching trip estimate was found within ${budgetCap}.`}</p>
+        )
+      )}
+      {!groups.length && modes.length > 0 && <p className="text-sm text-muted">{labels.noTransportOptions}</p>}
+      {modes.length > 0 && groups.map((group, index) => {
+        const route = trip.connecting_routes?.find((item) =>
+          item.origin === group.origin && item.destination === group.destination,
+        )
+        return (
+          <div key={group.key} className="mt-3 space-y-3">
+            <h4 className="font-semibold">{labels.leg} {index + 1}: {group.origin} → {group.destination}</h4>
+            {modes.map((mode) => {
+              const alternatives = budgetFollowup ? [] : mode === 'flight' ? route?.flights ?? [] : mode === 'train' ? route?.trains ?? [] : []
+              const localHub = mode === 'flight' ? route?.local_airport_code : mode === 'train' ? route?.local_station_code : null
+              const direct: (TransportOption | RouteLeg)[] = [
+                ...group.options.filter((option) => option.mode === mode),
+                ...group.fallbackLegs.filter((leg) => leg.mode === mode),
+              ]
+              const directRows = alternatives.length && !localHub ? [] : direct
+              const links = transportBookingLinks(trip, mode, group.origin, group.destination, null)
+              const requested = trip.requirements.preferred_modes?.includes(mode)
+              const recommended = trip.mode_comparison.some((comparison) => comparison.mode === mode && comparison.recommended)
+              return (
+                <section key={mode} aria-label={modeLabels[mode]}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h5 className="font-semibold">{modeLabels[mode]}</h5>
+                    {(requested || recommended) && <span className="rounded-full bg-mint px-2 py-0.5 text-xs text-teal-deep">
+                      {requested ? (hindi ? 'Aapki choice' : 'Your choice') : labels.recommended}
+                    </span>}
+                  </div>
+                  {localHub && <p className="text-sm text-muted">{mode === 'train' ? 'Local station' : 'Local airport'}: {localHub}</p>}
+                  {!directRows.length && !alternatives.length && (
+                    <p className="mt-1 text-sm text-muted">{hindi ? 'Route details verify nahi ho paaye.' : 'Route details could not be verified.'}</p>
+                  )}
+                  {(directRows.length > 0 || alternatives.length > 0) && (
+                    <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                      {directRows.map((option, optionIndex) => {
+                        const matchingLeg = trip.route_legs.find((leg) => leg.mode === mode && leg.origin === option.origin && leg.destination === option.destination)
+                        const distance = option.distance_km ?? matchingLeg?.distance_km
+                        return (
+                          <article key={optionIndex} className="rounded-xl bg-paper p-3 text-sm">
+                            {'availability' in option && option.availability === 'unavailable' && (
+                              <p className="font-semibold">{hindi ? 'Direct service ki details available nahi hain' : 'Direct service details unavailable'}</p>
+                            )}
+                            {'train_number' in option && option.train_number && (
+                              <p className="font-semibold">{option.train_name ?? 'Train'} ({option.train_number})</p>
+                            )}
+                            {option.time_source === 'search_result' && option.departure_at && (
+                              <p className="text-muted">{formatIndiaTime(option.departure_at)}{option.arrival_at && ` → ${formatIndiaTime(option.arrival_at)}`}</p>
+                            )}
+                            <p className="mt-1"><span className="text-muted">{labels.duration}:</span> {formatDurationRange(option.duration_minutes_min, option.duration_minutes_max, option.duration_minutes)}</p>
+                            <p className="mt-1"><span className="text-muted">{labels.distance}:</span> {distance == null ? labels.notProvided : `${distance} km`}</p>
+                            <p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={option.price} unavailable={labels.unavailable} /></p>
+                          </article>
+                        )
+                      })}
+                      {alternatives.map(renderAlternative)}
+                    </div>
+                  )}
+                  {alternatives.length > 0 && <p className="mt-1 text-xs text-muted">{hindi ? 'Booking se pehle availability aur transfer time check karein.' : 'Check availability and allow time for each transfer before booking.'}</p>}
+                  {mode === 'road'
+                    ? <DrivingMapLink origin={group.origin} destination={group.destination} label={labels.openDrivingMap} />
+                    : links.length > 0 && <div className="mt-3"><BookingButtons links={links} trip={trip} /></div>}
+                </section>
+              )
+            })}
+          </div>
+        )
+      })}
+    </Section>
   )
 }
 
@@ -245,11 +396,24 @@ function FollowUps({ trip, onFill }: { trip: TripResponse; onFill?: (text: strin
 
 export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; onFillFollowup?: (text: string) => void }) {
   const labels = labelsFor(tripLanguage(trip))
+  if (trip.status === 'needs_clarification') {
+    return <FollowUps trip={trip} onFill={onFillFollowup} />
+  }
+  if (trip.response_focus) {
+    return (
+      <div className="mt-3 space-y-4" aria-label={labels.tripResult}>
+        <TransportModesSection trip={trip} />
+      </div>
+    )
+  }
+
   const type = tripType(trip)
   const attractions = attractionDisplay(trip)
   const destinationTips = trip.destination_tips ?? []
-  const transportGroups = orderedTransportGroups(trip)
-  const feasibility = trip.feasible === true ? labels.feasible : trip.feasible === false ? labels.notFeasible : labels.notVerified
+  const weather = upcomingWeather(trip)
+  const hotels = hotelStayResults(trip)
+  const feasibility = tripVerificationLabel(trip)
+  const { start_date, end_date, return_deadline, budget } = trip.requirements
 
   return (
     <div className="mt-3 space-y-4" aria-label={labels.tripResult}>
@@ -257,63 +421,24 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
         <div className="flex flex-wrap items-center gap-2">
           <span className={`rounded-full px-3 py-1 text-sm font-semibold ${trip.feasible === true ? 'bg-mint text-teal-deep' : trip.feasible === false ? 'bg-red-50 text-red-800' : 'bg-amber/20 text-ink-soft'}`}>{feasibility}</span>
           <span className="rounded-full px-3 py-1 text-sm font-semibold bg-mint text-teal-deep">{type === 'round_trip' ? labels.roundTrip : labels.oneWay}</span>
-          <span className="font-mono text-xs text-muted">{trip.status}</span>
         </div>
         <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
           <div><dt className="text-muted">{labels.origin}</dt><dd className="font-medium">{trip.requirements.origin ?? labels.notProvided}</dd></div>
           <div><dt className="text-muted">{labels.destinations}</dt><dd className="font-medium">{trip.requirements.destinations.length ? trip.requirements.destinations.join(', ') : labels.notProvided}</dd></div>
           <div><dt className="text-muted">{labels.startDate}</dt><dd className="font-medium">{trip.requirements.start_date ? formatDate(trip.requirements.start_date) : labels.notProvided}</dd></div>
-          <div><dt className="text-muted">{labels.endDate}</dt><dd className="font-medium">{trip.requirements.end_date ? formatDate(trip.requirements.end_date) : labels.notProvided}</dd></div>
+          {end_date && end_date !== start_date && <div><dt className="text-muted">{labels.endDate}</dt><dd className="font-medium">{formatDate(end_date)}</dd></div>}
           <div><dt className="text-muted">{labels.travellers}</dt><dd className="font-medium">{trip.requirements.travelers}</dd></div>
-          <div><dt className="text-muted">{labels.budget}</dt><dd className="font-medium">{trip.requirements.budget == null ? labels.notProvided : formatMoney(trip.requirements.budget)}</dd></div>
-          <div><dt className="text-muted">{labels.returnDeadline}</dt><dd className="font-medium">{trip.requirements.return_deadline ? formatIndiaTime(trip.requirements.return_deadline) : labels.notProvided}</dd></div>
+          {budget != null && <div><dt className="text-muted">{labels.budget}</dt><dd className="font-medium">{formatMoney(budget)}</dd></div>}
+          {type === 'round_trip' && return_deadline && <div><dt className="text-muted">{labels.returnDeadline}</dt><dd className="font-medium">{formatIndiaTime(return_deadline)}</dd></div>}
         </dl>
       </Section>
 
-      <Section title={labels.transportOptions}>
-        {transportGroups.length === 0 ? <p className="text-sm text-muted">{labels.noTransportOptions}</p> : (
-          <div className="space-y-4">
-            {transportGroups.map((group, groupIndex) => (
-              <div key={group.key}>
-                <h4 className="font-semibold">{labels.leg} {groupIndex + 1}: {group.origin} {labels.to} {group.destination}</h4>
-                <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                  {group.options.map((option, index) => {
-                    const matchingLeg = (trip.route_legs ?? []).find((leg) => leg.origin === option.origin && leg.destination === option.destination && leg.mode === option.mode)
-                    const distance = option.distance_km ?? matchingLeg?.distance_km
-                    const bookingLinks = transportBookingLinks(trip, option.mode, option.origin, option.destination, option.travel_date)
-                    return (
-                      <article key={`${option.mode}-${option.provider}-${index}`} className="rounded-xl bg-paper p-3 text-sm">
-                        <p className="font-semibold capitalize">{option.mode === 'road' ? labels.byRoad : option.mode}</p>
-                        <p className="mt-1"><span className="text-muted">{labels.duration}:</span> {formatDurationRange(option.duration_minutes_min, option.duration_minutes_max, option.duration_minutes)}</p>
-                        <p className="mt-1"><span className="text-muted">{labels.distance}:</span> {distance == null ? labels.notProvided : `${distance} km`}</p>
-                        <p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={option.price} unavailable={labels.unavailable} /></p>
-                        <div className="mt-3"><p className="mb-2 text-muted">{labels.bookNow}:</p><BookingButtons links={bookingLinks} trip={trip} /></div>
-                      </article>
-                    )
-                  })}
-                  {group.fallbackLegs.map((leg, index) => {
-                    const bookingLinks = transportBookingLinks(trip, leg.mode, leg.origin, leg.destination, leg.travel_date)
-                    return (
-                      <article key={`leg-${leg.mode}-${index}`} className="rounded-xl bg-paper p-3 text-sm">
-                        <p className="font-semibold capitalize">{leg.mode === 'road' ? labels.byRoad : leg.mode}</p>
-                        <p className="mt-1"><span className="text-muted">{labels.duration}:</span> {formatDurationRange(leg.duration_minutes_min, leg.duration_minutes_max, leg.duration_minutes)}</p>
-                        <p className="mt-1"><span className="text-muted">{labels.distance}:</span> {leg.distance_km == null ? labels.notProvided : `${leg.distance_km} km`}</p>
-                        <p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={leg.price} unavailable={labels.unavailable} /></p>
-                        <div className="mt-3"><p className="mb-2 text-muted">{labels.bookNow}:</p><BookingButtons links={bookingLinks} trip={trip} /></div>
-                      </article>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </Section>
+      <TransportModesSection trip={trip} />
 
-      {(trip.weather ?? []).length > 0 && (
+      {weather.length > 0 && (
         <Section title={labels.weather}>
           <div className="grid gap-3 sm:grid-cols-2">
-            {(trip.weather ?? []).map((forecast) => (
+            {weather.map((forecast) => (
               <article key={`${forecast.destination}-${forecast.date}`} className="rounded-xl bg-paper p-3 text-sm">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-semibold">{forecast.destination} · {formatDate(forecast.date)}</p>
@@ -336,10 +461,23 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
       <DailyCosts trip={trip} />
 
       <Section title={labels.hotels}>
-        {trip.hotels.length === 0 ? <p className="text-sm text-muted">{labels.noHotels}</p> : <div className="grid gap-3 sm:grid-cols-2">{trip.hotels.map((hotel, index) => {
-          const bookingLinks = hotelBookingLinks(trip, index)
-          return <article key={`${index}-${hotel.name}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{hotel.name}</p><p className="mt-1"><span className="text-muted">{labels.dates}:</span> {formatDate(hotel.check_in)} {labels.to} {formatDate(hotel.check_out)}</p><p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={hotel.total_price} unavailable={labels.unavailable} /></p><div className="mt-3"><p className="mb-2 text-muted">{labels.bookNow}:</p><BookingButtons links={bookingLinks} trip={trip} /></div></article>
-        })}</div>}
+        {hotels.length === 0 ? <p className="text-sm text-muted">{labels.noHotels}</p> : (
+          <div className="space-y-3">
+            {hotels.map(({ key, destination, summary, links }) => (
+              <article key={key} className="rounded-xl bg-paper p-3 text-sm">
+                <p className="font-semibold capitalize">{destination}</p>
+                {summary && summary.check_out > summary.check_in && <p className="mt-1 text-muted">{formatDate(summary.check_in)} {labels.to} {formatDate(summary.check_out)}</p>}
+                {summary && summary.check_out === summary.check_in && summary.basis && <p className="mt-1 text-muted">{labels.hotelReference} {formatDate(summary.check_in)}</p>}
+                <p className="mt-1"><span className="text-muted">{labels.averageNightly}:</span> <span className="font-semibold">{summary?.average_nightly != null ? formatMoney(summary.average_nightly.replace(/\.00$/, '')) : labels.unavailable}</span></p>
+                {summary?.minimum_nightly != null && summary.maximum_nightly != null && summary.minimum_nightly !== summary.maximum_nightly && (
+                  <p className="mt-1 text-muted">{labels.nightlyRange}: {formatMoney(summary.minimum_nightly)} – {formatMoney(summary.maximum_nightly)}</p>
+                )}
+                {summary?.basis && <p className="mt-1 text-xs text-muted">{labels.hotelRatesBasis[summary.basis]}{summary.basis !== 'estimate' && summary.sources.length > 0 && ` · ${summary.sources.join(', ')}`}{summary.observed_at && ` · ${labels.observed} ${formatIndiaTime(summary.observed_at)}`}</p>}
+                {links.length > 0 && <div className="mt-3"><p className="mb-2 text-muted">{labels.bookNow}:</p><BookingButtons links={links} trip={trip} /></div>}
+              </article>
+            ))}
+          </div>
+        )}
       </Section>
 
       <TripTotal trip={trip} />
@@ -356,10 +494,10 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
         </ul>
       </Section>
 
-      <Section title={labels.destinationTips}>
+      {destinationTips.length > 0 && <Section title={labels.destinationTips}>
         <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">{labels.curated}</p>
-        {destinationTips.length === 0 ? <p className="text-sm text-muted">{labels.noTips}</p> : <ul className="space-y-3">{destinationTips.map((tip) => <li key={`${tip.title}-${tip.source_url}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{tip.title}</p><p className="mt-1 text-muted">{tip.snippet}</p><p className="mt-2 text-xs text-muted">{labels.updated} {formatDate(tip.updated_at)} · <ExternalLink href={tip.source_url}>{labels.source}</ExternalLink></p></li>)}</ul>}
-      </Section>
+        <ul className="space-y-3">{destinationTips.map((tip) => <li key={`${tip.title}-${tip.source_url}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{tip.title}</p><p className="mt-1 text-muted">{tip.snippet}</p><p className="mt-2 text-xs text-muted">{labels.updated} {formatDate(tip.updated_at)} · <ExternalLink href={tip.source_url}>{labels.source}</ExternalLink></p></li>)}</ul>
+      </Section>}
 
     </div>
   )

@@ -36,6 +36,7 @@ from app.schemas.common import DataSource, DataSourceReason, PriceQuote
 from app.schemas.hotel import HotelOption
 from app.schemas.transport import RouteLeg, SurfaceSearchAlternative, TransportOption
 from app.schemas.trip import ModeComparison, TripRequirements, WeatherForecast
+from app.services.connecting_routes import local_hub_code
 from app.services.fare_estimator import FareEstimatePlan, FareEstimator
 from app.utils.datetime_utils import INDIA_TIME_ZONE
 
@@ -352,7 +353,7 @@ class PriceEngine:
                 providers_tried=list(dict.fromkeys(flight_tried)),
             ),
         ]
-        if any(item.check_out > item.check_in for item in plan.hotels):
+        if hotel_tried or any(item.check_out > item.check_in for item in plan.hotels):
             sources.append(
                 DataSource(
                     name="serpapi_hotels",
@@ -361,7 +362,7 @@ class PriceEngine:
                     status=(
                         "ok"
                         if any(
-                            x.total_price.status == "live_search_result" for x in enriched_hotels
+                            x.nightly_price.status == "live_search_result" for x in enriched_hotels
                         )
                         else "degraded"
                     ),
@@ -407,6 +408,7 @@ class PriceEngine:
         requirements: TripRequirements,
         options: list[TransportOption],
         persist_history: bool,
+        use_segment_dates: bool = False,
     ) -> tuple[list[TransportOption], list[str], list[str]]:
         if not options:
             return [], [], []
@@ -417,8 +419,12 @@ class PriceEngine:
         ) -> tuple[TransportOption, tuple[str, ...], str | None]:
             query = PriceQuery(
                 mode="flight",
-                origin_code=FareEstimator.airport_code(option.origin),
-                destination_code=FareEstimator.airport_code(option.destination)
+                origin_code=option.origin_hub_code
+                or local_hub_code("flight", option.origin)
+                or FareEstimator.airport_code(option.origin),
+                destination_code=option.destination_hub_code
+                or local_hub_code("flight", option.destination)
+                or FareEstimator.airport_code(option.destination)
                 or option.destination,
                 travel_date=travel_date,
                 cabin_or_class="economy",
@@ -481,7 +487,7 @@ class PriceEngine:
 
         resolved_rows = await asyncio.gather(
             *(
-                enrich_one(option, travel_date)
+                enrich_one(option, (option.travel_date if use_segment_dates else None) or travel_date)
                 for option, travel_date in zip(options, dates, strict=True)
             )
         )
@@ -489,6 +495,40 @@ class PriceEngine:
         all_tried = [item for row in resolved_rows for item in row[1]]
         warnings = [row[2] for row in resolved_rows if row[2]]
         return enriched, all_tried, warnings
+
+    async def enrich_connection_segments(
+        self,
+        *,
+        trip_id: UUID,
+        requirements: TripRequirements,
+        segments: list[TransportOption],
+    ) -> list[TransportOption]:
+        def key(option: TransportOption) -> tuple[str, str, str, date | None]:
+            return (
+                option.mode, option.origin_hub_code or option.origin,
+                option.destination_hub_code or option.destination, option.travel_date,
+            )
+
+        distinct = {key(option): option for option in segments}
+        flights = [option for option in distinct.values() if option.mode == "flight"]
+        trains = [option for option in distinct.values() if option.mode == "train"]
+        flight_result, train_result = await asyncio.gather(
+            self._enrich_flights(
+                trip_id=trip_id, requirements=requirements, options=flights,
+                persist_history=False, use_segment_dates=True,
+            ),
+            self._enrich_trains(
+                trip_id=trip_id, requirements=requirements, options=trains,
+                persist_history=False, use_segment_dates=True,
+            ),
+        )
+        enriched = {
+            key(original): result
+            for original, result in zip(
+                flights + trains, flight_result[0] + train_result[0], strict=True
+            )
+        }
+        return [enriched.get(key(option), option) for option in segments]
 
     async def _resolve_flight(
         self,
@@ -608,6 +648,7 @@ class PriceEngine:
         requirements: TripRequirements,
         options: list[TransportOption],
         persist_history: bool,
+        use_segment_dates: bool = False,
     ) -> tuple[list[TransportOption], list[str], list[str]]:
         del persist_history  # No verified RailRadar fare contract exists to persist.
         if not options:
@@ -618,8 +659,14 @@ class PriceEngine:
         async def enrich_one(
             option: TransportOption, travel_date: date
         ) -> tuple[TransportOption, list[str], str | None]:
-            source = resolve_station_code(option.origin)
-            destination = resolve_station_code(option.destination)
+            source = (
+                option.origin_hub_code or resolve_station_code(option.origin)
+                or local_hub_code("train", option.origin)
+            )
+            destination = (
+                option.destination_hub_code or resolve_station_code(option.destination)
+                or local_hub_code("train", option.destination)
+            )
             query = PriceQuery(
                 mode="train",
                 origin_code=source,
@@ -755,7 +802,7 @@ class PriceEngine:
 
         rows = await asyncio.gather(
             *(
-                enrich_one(option, travel_date)
+                enrich_one(option, (option.travel_date if use_segment_dates else None) or travel_date)
                 for option, travel_date in zip(options, dates, strict=True)
             )
         )
@@ -917,14 +964,15 @@ class PriceEngine:
         if not self.settings.weather_enabled:
             return [], ["live_failed:disabled_or_missing_key"], []
 
+        now = self.now_provider()
+        today = now.astimezone(INDIA_TIME_ZONE).date()
+
         async def resolve(
             destination: str, travel_date: date
         ) -> tuple[WeatherForecast, list[str], str | None]:
-            now = self.now_provider()
-            today = now.astimezone(INDIA_TIME_ZONE).date()
             tried = ["redis_cache"]
             days_ahead = (travel_date - today).days
-            if days_ahead < -1 or days_ahead > 3:
+            if days_ahead < 0 or days_ahead > 3:
                 tried.append("live_empty:no_results")
                 return (
                     _unavailable_weather(
@@ -949,16 +997,10 @@ class PriceEngine:
             if self.weather is not None and self.settings.weather_configured:
                 tried.append("WeatherAPI")
                 try:
-                    if days_ahead == -1:
-                        result = await self.weather.weatherapi_history(
-                            destination=destination,
-                            travel_date=travel_date,
-                        )
-                    else:
-                        result = await self.weather.weatherapi_forecast(
-                            destination=destination,
-                            travel_date=travel_date,
-                        )
+                    result = await self.weather.weatherapi_forecast(
+                        destination=destination,
+                        travel_date=travel_date,
+                    )
                 except ProviderFailure as exc:
                     failure = exc.code
                 else:
@@ -1017,7 +1059,6 @@ class PriceEngine:
                 None,
             )
 
-        today = self.now_provider().astimezone(INDIA_TIME_ZONE).date()
         report_dates = _weather_report_dates(requirements, today=today)
         rows = await asyncio.gather(
             *(
@@ -1041,15 +1082,10 @@ class PriceEngine:
     ) -> tuple[list[HotelOption], list[str], list[str]]:
         if not formulas:
             return [], [], []
-        rate_only = [item for item in formulas if item.check_out <= item.check_in]
         grouped: dict[tuple[str, date, date], list[HotelOption]] = {}
         for item in formulas:
-            if item.check_out <= item.check_in:
-                continue
             grouped.setdefault((item.destination, item.check_in, item.check_out), []).append(item)
-        if not grouped:
-            return rate_only, [], []
-        results: list[HotelOption] = list(rate_only)
+        results: list[HotelOption] = []
         tried_all: list[str] = []
         warnings: list[str] = []
 
@@ -1057,16 +1093,38 @@ class PriceEngine:
             key: tuple[str, date, date], formula_group: list[HotelOption]
         ) -> tuple[list[HotelOption], list[str], str | None]:
             destination, check_in, check_out = key
-            return await self._resolve_hotel_group(
+            reference_only = check_out <= check_in
+            if reference_only:
+                today = self.now_provider().astimezone(INDIA_TIME_ZONE).date()
+                if (
+                    self.hotels is None
+                    or not self.settings.serpapi_configured
+                    or not today <= check_in < date.max
+                    or destination.casefold() == "en route"
+                ):
+                    return formula_group, [], None
+            search_check_out = check_in + timedelta(days=1) if reference_only else check_out
+            options, tried, warning = await self._resolve_hotel_group(
                 trip_id=trip_id,
                 destination=destination,
                 check_in=check_in,
-                check_out=check_out,
+                check_out=search_check_out,
                 travelers=requirements.travelers,
-                formulas=formula_group,
-                persist_history=persist_history,
+                formulas=[
+                    item.model_copy(update={"total_price": item.nightly_price})
+                    for item in formula_group
+                ] if reference_only else formula_group,
+                persist_history=persist_history and not reference_only,
                 language=requirements.language,
             )
+            if reference_only:
+                options = [
+                    option.model_copy(update={
+                        "check_out": check_out, "total_price": formula_group[0].total_price,
+                    })
+                    for option in options
+                ]
+            return options, tried, warning
 
         resolved_groups = await asyncio.gather(
             *(resolve_group(key, group) for key, group in grouped.items())
@@ -1586,11 +1644,16 @@ class PriceEngine:
             for item in options
         ]
         if not bounds or any(low is None or high is None for low, high in bounds):
+            unknown = _unavailable_quote(
+                provider="price_engine", observed_at=original.transport_price.observed_at,
+                price_unit="trip transport total",
+                note=message("price.inputs_unavailable", requirements.language),
+            )
             return original.model_copy(
                 update={
-                    "transport_price": options[0].price
-                    if len(options) == 1
-                    else original.transport_price,
+                    "transport_price": unknown,
+                    "total_price": unknown.model_copy(update={"price_unit": "trip total"}),
+                    "mixed_confidence": False,
                     "notes": list(
                         dict.fromkeys([*original.notes, *(x.note for x in options if x.note)])
                     ),
@@ -1663,14 +1726,7 @@ class PriceEngine:
 def _weather_report_dates(requirements: TripRequirements, *, today: date) -> list[date]:
     if requirements.start_date is None:
         return []
-    if requirements.end_date is not None:
-        trip_days = max(1, (requirements.end_date - requirements.start_date).days + 1)
-    elif requirements.stay_nights is not None:
-        trip_days = max(1, requirements.stay_nights + 1)
-    else:
-        trip_days = 1
-    offsets = (-1, 0, 1) if trip_days == 1 else (0, 1, 2) if trip_days == 2 else (1, 2, 3)
-    return [today + timedelta(days=offset) for offset in offsets]
+    return [today + timedelta(days=offset) for offset in (1, 2, 3)]
 
 
 def _price_leg_dates(requirements: TripRequirements, leg_count: int) -> list[date]:
@@ -2160,8 +2216,8 @@ def _hotel_source_price_type(
 ) -> Literal["live_quote", "estimate", "unknown"]:
     return (
         "live_quote"
-        if any(item.total_price.price_type == "live_quote" for item in options)
+        if any(item.nightly_price.price_type == "live_quote" for item in options)
         else "estimate"
-        if any(item.total_price.price_type == "estimate" for item in options)
+        if any(item.nightly_price.price_type == "estimate" for item in options)
         else "unknown"
     )

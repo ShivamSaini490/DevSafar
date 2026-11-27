@@ -13,6 +13,8 @@
     "state": "Delhi",
     "latitude": 28.5562,
     "longitude": 77.1000,
+    "name": "Indira Gandhi International Airport",
+    "local_aliases": ["New Delhi"],
     "nearest_airport_for": ["Delhi", "New Delhi", "Noida", "Gurugram", "Gurgaon"]
   },
   {
@@ -73,6 +75,37 @@
     "iata_code": "JAI",
     "city": "Jaipur",
     "state": "Rajasthan",
+    "latitude": 26.8242,
+    "longitude": 75.8122,
     "nearest_airport_for": ["Jaipur"]
+  },
+  {
+    "iata_code": "AGR",
+    "name": "Agra Airport",
+    "city": "Agra",
+    "state": "Uttar Pradesh",
+    "latitude": 27.157975,
+    "longitude": 77.961025,
+    "nearest_airport_for": ["Agra"]
+  },
+  {
+    "iata_code": "DXN",
+    "name": "Noida International Airport",
+    "city": "Jewar",
+    "state": "Uttar Pradesh",
+    "latitude": 28.175556,
+    "longitude": 77.606111,
+    "local_aliases": ["Noida International Airport"],
+    "rail_transfer_city": "Palwal",
+    "nearest_airport_for": ["Jewar", "Noida International Airport"]
+  },
+  {
+    "iata_code": "HDO",
+    "name": "Hindon Airport",
+    "city": "Ghaziabad",
+    "state": "Uttar Pradesh",
+    "latitude": 28.707701,
+    "longitude": 77.358902,
+    "nearest_airport_for": ["Ghaziabad", "Hindon"]
   }
 ]

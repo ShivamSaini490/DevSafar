@@ -15,6 +15,12 @@ from app.utils.url_validator import parse_host_allowlist, validate_external_base
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV_FILE = BACKEND_ROOT / ".env"
+LEGACY_BOOKING_HOSTS = "www.irctc.co.in,www.makemytrip.com,www.redbus.in,www.google.com,www.booking.com"
+DEFAULT_BOOKING_HOSTS = (
+    LEGACY_BOOKING_HOSTS
+    + ",www.skyscanner.co.in,tickets.paytm.com,www.cleartrip.com,www.ixigo.com,"
+    "www.abhibus.com,www.goibibo.com,www.oyorooms.com"
+)
 
 
 class Settings(BaseSettings):
@@ -139,9 +145,7 @@ class Settings(BaseSettings):
         "youtube.com,youtu.be,facebook.com,instagram.com,tiktok.com,x.com,pinterest.com"
     )
     attractions_per_destination: int = Field(default=6, ge=1, le=12)
-    booking_allowed_hosts: str = (
-        "www.irctc.co.in,www.makemytrip.com,www.redbus.in,www.google.com,www.booking.com"
-    )
+    booking_allowed_hosts: str = DEFAULT_BOOKING_HOSTS
     fuel_cost_per_km: Decimal = Field(default=Decimal("12.00"), gt=0)
     estimate_train_sleeper_inr_per_km: Decimal = Field(default=Decimal("0.75"), gt=0)
     estimate_train_3ac_inr_per_km: Decimal = Field(default=Decimal("1.50"), gt=0)
@@ -468,7 +472,11 @@ class Settings(BaseSettings):
 
     @property
     def booking_host_allowlist(self) -> frozenset[str]:
-        return parse_host_allowlist(self.booking_allowed_hosts)
+        hosts = parse_host_allowlist(self.booking_allowed_hosts)
+        # Upgrade the old shipped defaults while preserving custom restrictions.
+        if hosts == parse_host_allowlist(LEGACY_BOOKING_HOSTS):
+            return parse_host_allowlist(DEFAULT_BOOKING_HOSTS)
+        return hosts
 
     @property
     def cors_origin_list(self) -> list[str]:

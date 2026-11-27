@@ -1,12 +1,14 @@
 
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import Conversation
 from app.models.message import Message
+from app.models.trip import Trip
 
 
 class MessageRepository:
@@ -39,10 +41,40 @@ class MessageRepository:
         now: datetime,
         limit: int,
         offset: int,
-    ) -> list[Message]:
+    ) -> list[tuple[Message, dict[str, Any] | None]]:
+        # Both saved turn writers insert the assistant reply and then its trip under the
+        # conversation lock. Plain chat replies have no trip in their time window.
+        assistant_windows = (
+            select(
+                Message.id.label("message_id"),
+                func.lead(Message.created_at)
+                .over(order_by=(Message.created_at, Message.id))
+                .label("next_reply_at"),
+            )
+            .where(Message.conversation_id == conversation_id, Message.role == "assistant")
+            .subquery()
+        )
+        saved_trip = (
+            select(Trip.response_json)
+            .where(
+                assistant_windows.c.message_id.is_not(None),
+                Trip.conversation_id == Message.conversation_id,
+                Trip.created_at >= Message.created_at,
+                or_(
+                    assistant_windows.c.next_reply_at.is_(None),
+                    Trip.created_at < assistant_windows.c.next_reply_at,
+                ),
+            )
+            .order_by(Trip.created_at, Trip.id)
+            .limit(1)
+            .correlate(Message, assistant_windows)
+            .lateral()
+        )
         statement = (
-            select(Message)
+            select(Message, saved_trip.c.response_json)
             .join(Conversation, Conversation.id == Message.conversation_id)
+            .outerjoin(assistant_windows, assistant_windows.c.message_id == Message.id)
+            .outerjoin(saved_trip, true())
             .where(
                 Message.conversation_id == conversation_id,
                 Conversation.owner_id == owner_id,
@@ -52,4 +84,4 @@ class MessageRepository:
             .limit(limit)
             .offset(offset)
         )
-        return list((await self.session.scalars(statement)).all())
+        return [(row, payload) for row, payload in await self.session.execute(statement)]

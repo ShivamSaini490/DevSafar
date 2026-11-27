@@ -59,7 +59,8 @@ def build_planning_node(
         fetched_at = state["fetched_at"]
         if fetched_at is None:
             raise ValueError("Planning requires fetched_at")
-        fare_plan = FareEstimator(settings).build(
+        estimator = FareEstimator(settings)
+        fare_plan = estimator.build(
             requirements=requirements,
             road_legs=route_legs,
             fetched_at=fetched_at,
@@ -73,6 +74,9 @@ def build_planning_node(
                 requirements=requirements,
                 plan=fare_plan,
                 persist_history=state["chat_mode"] != "temporary",
+            )
+            fare_plan = estimator.reselect_priced_plan(
+                fare_plan, requirements=requirements, road_legs=route_legs,
             )
         selected_comparison = next(
             (
@@ -97,7 +101,9 @@ def build_planning_node(
             attractions=state["attractions"],
             fetched_at=fetched_at,
         )
-        if fare_plan.recommended_mode not in {None, "road"}:
+        if fare_plan.recommended_mode is None and requirements.preferred_modes:
+            itinerary = []
+        elif fare_plan.recommended_mode not in {None, "road"}:
             itinerary = ItineraryService.build_estimated_mode(
                 requirements,
                 fare_plan.route_legs,

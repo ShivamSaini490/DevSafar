@@ -6,6 +6,9 @@ const en = {
   feasible: 'Feasible',
   notFeasible: 'Not feasible',
   notVerified: 'Not verified',
+  routeChecksPassed: 'Route checks passed',
+  planEstimate: 'Estimated plan',
+  transferCheckPending: 'Service listed · transfer check pending',
   oneWay: 'One-way',
   roundTrip: 'Round trip',
   origin: 'Origin',
@@ -40,6 +43,7 @@ const en = {
   drivingSegment: 'Driving segment',
   transportOptions: 'Transport options',
   byRoad: 'By road',
+  openDrivingMap: 'Open driving directions in Google Maps',
   distance: 'Distance',
   noTransportOptions: 'No transport options available.',
   fromSearchResult: 'from search result',
@@ -90,6 +94,10 @@ const en = {
   omittedCategories: 'Omitted categories',
   hotels: 'Hotels',
   noHotels: 'No hotel options available.',
+  averageNightly: 'Average hotel price per night',
+  nightlyRange: 'Nightly range',
+  hotelReference: 'Reference rates for',
+  hotelRatesBasis: { search_results: 'Search listings · verify taxes and availability', recorded_rates: 'Recorded rates', estimate: 'Planning estimate' },
   nightly: 'Nightly',
   stayTotal: 'Stay total',
   attractions: 'Attractions',
@@ -133,15 +141,19 @@ const en = {
 type Labels = {
   [Key in keyof typeof en]: Key extends 'sourceReason'
     ? Record<keyof typeof en.sourceReason, string>
-    : string
+    : Key extends 'hotelRatesBasis' ? Record<keyof typeof en.hotelRatesBasis, string> : string
 }
 
 const hinglish: Labels = {
+  openDrivingMap: 'Google Maps mein driving directions kholein',
   tripResult: 'Trip result',
   tripSummary: 'Trip summary',
   feasible: 'Feasible',
   notFeasible: 'Feasible nahi',
   notVerified: 'Verify nahi hua',
+  routeChecksPassed: 'Route checks pass hue',
+  planEstimate: 'Trip estimate',
+  transferCheckPending: 'Service listed hai · transfer check baaki',
   oneWay: 'One-way',
   roundTrip: 'Round trip',
   origin: 'Shuruaat',
@@ -226,6 +238,10 @@ const hinglish: Labels = {
   omittedCategories: 'Chhodi gayi categories',
   hotels: 'Hotels',
   noHotels: 'Hotel options available nahi hain.',
+  averageNightly: 'Har raat ka average hotel price',
+  nightlyRange: 'Har raat ka price range',
+  hotelReference: 'Reference rates ki date',
+  hotelRatesBasis: { search_results: 'Search listings · tax aur availability verify karein', recorded_rates: 'Record kiye hue rates', estimate: 'Planning estimate' },
   nightly: 'Har raat',
   stayTotal: 'Stay total',
   attractions: 'Ghoomne ki jagah',

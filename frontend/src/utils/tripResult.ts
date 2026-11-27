@@ -3,6 +3,7 @@ import type {
   BookingLink,
   BudgetCategory,
   DataSourceReason,
+  HotelPriceSummary,
   Language,
   Notice,
   NoticeSeverity,
@@ -11,8 +12,10 @@ import type {
   TransportOption,
   TripResponse,
   TripType,
+  WeatherForecast,
 } from '../types/trip.ts'
 import { safeHttpsUrl } from './linkSafety.ts'
+import { labelsFor } from './labels.ts'
 
 export const NOTICE_SEVERITIES: NoticeSeverity[] = [
   'blocking',
@@ -22,6 +25,17 @@ export const NOTICE_SEVERITIES: NoticeSeverity[] = [
 ]
 
 const TRANSPORT_MODE_ORDER = ['flight', 'train', 'bus', 'road'] as const
+const indiaCalendarDate = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+
+export function upcomingWeather(trip: TripResponse, now = new Date()): WeatherForecast[] {
+  const today = indiaCalendarDate.format(now)
+  return (trip.weather ?? []).filter((forecast) => forecast.date > today)
+}
 
 function transportModeRank(mode: TransportOption['mode']): number {
   const rank = TRANSPORT_MODE_ORDER.findIndex((item) => item === mode)
@@ -51,8 +65,13 @@ export function orderedTransportGroups(trip: TripResponse): TransportGroup[] {
     group.options.push(option)
     groups.set(key, group)
   }
+  for (const route of trip.connecting_routes ?? []) {
+    const key = `${route.origin}\u0000${route.destination}`
+    if (!groups.has(key)) {
+      groups.set(key, { key, origin: route.origin, destination: route.destination, options: [], fallbackLegs: [] })
+    }
+  }
   return [...groups.values()]
-    .filter((group) => group.options.length > 0)
     .map((group) => ({
       ...group,
       options: [...group.options].sort((left, right) => (
@@ -62,6 +81,12 @@ export function orderedTransportGroups(trip: TripResponse): TransportGroup[] {
         .filter((leg) => !group.options.some((option) => option.mode === leg.mode))
         .sort((left, right) => transportModeRank(left.mode) - transportModeRank(right.mode)),
     }))
+}
+
+export function drivingDirectionsUrl(origin: string, destination: string): string {
+  const url = new URL('https://www.google.com/maps/dir/')
+  url.search = new URLSearchParams({ api: '1', origin, destination, travelmode: 'driving' }).toString()
+  return url.toString()
 }
 
 /** Transport and hotel already have detailed cards; repeating them in costs is misleading. */
@@ -74,6 +99,21 @@ export function supplementalBudgetCategories(categories: BudgetCategory[]): Budg
 
 export function tripLanguage(trip: TripResponse): Language {
   return trip.language ?? trip.requirements?.language ?? 'en'
+}
+
+export function tripVerificationLabel(trip: TripResponse): string {
+  const labels = labelsFor(tripLanguage(trip))
+  if (trip.feasible === false) return labels.notFeasible
+  if (trip.feasible === true) return labels.routeChecksPassed
+  const listedConnection = (trip.connecting_routes ?? []).some((route) =>
+    [...route.flights, ...route.trains].some((option) =>
+      option.segments.some((segment) => segment.availability !== 'unavailable' && (
+        segment.availability === 'listed_in_search' || segment.time_source === 'search_result'
+      )),
+    ),
+  )
+  if (listedConnection) return labels.transferCheckPending
+  return trip.budget.price_type === 'estimate' ? labels.planEstimate : labels.notVerified
 }
 
 export function tripType(trip: TripResponse): TripType {
@@ -201,21 +241,28 @@ export function transportBookingLinks(
   ))
 }
 
-export function hotelBookingLinks(trip: TripResponse, hotelIndex: number): BookingLink[] {
-  const hotel = trip.hotels?.[hotelIndex]
-  if (!hotel) return []
-  return safeBookingLinks(trip).filter((link) => (
-    link.mode === 'hotel'
-    && (
-      link.stay_index === hotelIndex
-      || (
-        link.stay_index == null
-        && link.destination === hotel.destination
-        && (link.check_in ?? link.date) === hotel.check_in
-        && link.check_out === hotel.check_out
-      )
-    )
-  ))
+export function hotelStayResults(trip: TripResponse): {
+  key: string
+  destination: string
+  summary: HotelPriceSummary | null
+  links: BookingLink[]
+}[] {
+  const stayKey = (destination: string | null, checkIn: string | null, checkOut: string | null) =>
+    JSON.stringify([destination?.trim().toLowerCase(), checkIn, checkOut])
+  const groups = new Map<string, { destination: string; summary: HotelPriceSummary | null; links: BookingLink[] }>()
+  for (const summary of trip.hotel_price_summaries ?? []) {
+    groups.set(stayKey(summary.destination, summary.check_in, summary.check_out), {
+      destination: summary.destination, summary, links: [],
+    })
+  }
+  for (const group of safeBookingGroups(trip)) {
+    if (group.kind !== 'stay' || !group.destination) continue
+    const key = stayKey(group.destination, group.checkIn, group.checkOut)
+    const existing = groups.get(key)
+    if (existing) existing.links.push(...group.links)
+    else groups.set(key, { destination: group.destination, summary: null, links: group.links })
+  }
+  return [...groups].map(([key, group]) => ({ key, ...group }))
 }
 
 export function isStubAttraction(attraction: AttractionOption): boolean {

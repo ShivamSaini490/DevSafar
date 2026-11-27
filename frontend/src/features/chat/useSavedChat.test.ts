@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../services/apiClient.ts'
 import type { ChatMessage, Conversation } from '../../types/conversation.ts'
+import sampleTrip from '../../test-fixtures/trip.sample.json'
+import { isTripResponse } from '../../utils/tripResult.ts'
 import { loadInitialSavedChat, type SavedChatDependencies } from './useSavedChat.ts'
 
 const currentConversation: Conversation = {
@@ -42,7 +44,7 @@ describe('loadInitialSavedChat', () => {
 
     expect(result.active).toEqual(currentConversation)
     expect(api.conversations.list).toHaveBeenCalledTimes(2)
-    expect(api.messages.list).toHaveBeenCalledWith(currentConversation.id)
+    expect(api.messages.list).toHaveBeenCalledWith(currentConversation.id, 50, 0)
   })
 
   it('creates a conversation when the stale route owner has no active chats', async () => {
@@ -62,5 +64,25 @@ describe('loadInitialSavedChat', () => {
     const api = dependencies({ getError: failure })
 
     await expect(loadInitialSavedChat('current-conversation', api)).rejects.toBe(failure)
+  })
+
+  it('loads saved trip cards on their own replies across history pages', async () => {
+    const api = dependencies()
+    if (!isTripResponse(sampleTrip)) throw new Error('Expected a valid trip fixture')
+    const reply: ChatMessage = {
+      id: 'last-reply', conversation_id: currentConversation.id, role: 'assistant',
+      content: 'Your trip is ready.', language: 'en', created_at: currentConversation.created_at,
+      trip: sampleTrip,
+    }
+    const firstPage = Array.from({ length: 50 }, (_, index): ChatMessage => ({
+      ...reply, id: `earlier-${index}`, trip: undefined,
+    }))
+    vi.mocked(api.messages.list).mockResolvedValueOnce(firstPage).mockResolvedValueOnce([reply])
+
+    const result = await loadInitialSavedChat(currentConversation.id, api)
+
+    expect(result.messages.slice(0, 50)).toEqual(firstPage)
+    expect(result.messages.at(-1)?.trip).toEqual(sampleTrip)
+    expect(api.messages.list).toHaveBeenLastCalledWith(currentConversation.id, 50, 50)
   })
 })

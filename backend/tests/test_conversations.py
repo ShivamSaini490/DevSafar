@@ -79,6 +79,11 @@ async def test_saved_conversation_crud_and_message_pagination(
         "user",
         "assistant",
     ]
+    assert "trip" not in first_page.json()[0]
+    restored = second_page.json()[0]["trip"]
+    assert restored["trip_id"] == turn.json()["trip"]["trip_id"]
+    assert restored["transport_options"] == turn.json()["trip"]["transport_options"]
+    assert restored["itinerary_days"] == turn.json()["trip"]["itinerary_days"]
     assert (
         await client.get(
             f"/api/v1/conversations/{conversation['id']}/messages", params={"limit": 51}
@@ -90,6 +95,30 @@ async def test_saved_conversation_crud_and_message_pagination(
     )
     assert deleted.status_code == 204
     assert (await client.get(f"/api/v1/conversations/{conversation['id']}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_saved_history_restores_each_plan_beside_its_reply(
+    client: AsyncClient, valid_signup: dict[str, str],
+) -> None:
+    await _signup_and_login(client, valid_signup)
+    headers = _csrf_headers(client)
+    created = await client.post("/api/v1/conversations", json={}, headers=headers)
+    url = f"/api/v1/conversations/{created.json()['id']}/messages"
+    expected = []
+    for prompt in ("Plan a trip", "hello", "budget kam karo", "how are you"):
+        turn = await client.post(url, json={"content": prompt}, headers=headers)
+        assert turn.status_code == 201
+        payload = turn.json()
+        trip_id = None if payload["trip"].get("assistant_reply") else payload["trip"]["trip_id"]
+        expected.append((payload["assistant_message"]["id"], trip_id))
+
+    history = (await client.get(url)).json()
+    assert [
+        (item["id"], item.get("trip", {}).get("trip_id"))
+        for item in history if item["role"] == "assistant"
+    ] == expected
+    assert all("trip" not in item for item in history if item["role"] == "user")
 
 
 @pytest.mark.asyncio
@@ -112,6 +141,7 @@ async def test_cross_user_access_is_hidden_as_not_found(
     await _signup_and_login(client, other)
     assert (await client.get("/api/v1/conversations")).json() == []
     assert (await client.get(f"/api/v1/conversations/{conversation_id}")).status_code == 404
+    assert (await client.get(f"/api/v1/conversations/{conversation_id}/messages")).status_code == 404
     assert (
         await client.patch(
             f"/api/v1/conversations/{conversation_id}",

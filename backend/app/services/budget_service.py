@@ -64,8 +64,9 @@ class BudgetService:
         transport_min: Decimal | None
         transport_max: Decimal | None
         if selected_bounds and all(low is not None and high is not None for low, high in selected_bounds):
-            transport_min = sum((low or Decimal("0") for low, _ in selected_bounds), Decimal("0")) * travelers
-            transport_max = sum((high or Decimal("0") for _, high in selected_bounds), Decimal("0")) * travelers
+            multiplier = 1 if comparison is not None and comparison.mode == "road" else travelers
+            transport_min = sum((low or Decimal("0") for low, _ in selected_bounds), Decimal("0")) * multiplier
+            transport_max = sum((high or Decimal("0") for _, high in selected_bounds), Decimal("0")) * multiplier
         else:
             transport_min, transport_max = (
                 _price_bounds(comparison.transport_price)

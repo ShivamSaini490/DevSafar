@@ -1,6 +1,6 @@
 [
   {"city": "Hyderabad", "state": "Telangana", "station_code": "SC", "station_available_for": ["Hyderabad", "Secunderabad"]},
-  {"city": "Delhi", "state": "Delhi", "station_code": "NDLS", "station_available_for": ["Delhi", "New Delhi"]},
+  {"city": "Delhi", "state": "Delhi", "station_code": "NDLS", "name": "New Delhi Railway Station", "latitude": 28.6428, "longitude": 77.2197, "station_available_for": ["Delhi", "New Delhi"]},
   {"city": "Mumbai", "state": "Maharashtra", "station_code": "CSMT", "station_available_for": ["Mumbai", "Navi Mumbai"]},
   {"city": "Bengaluru", "state": "Karnataka", "station_code": "SBC", "station_available_for": ["Bengaluru", "Bangalore"]},
   {"city": "Chennai", "state": "Tamil Nadu", "station_code": "MAS", "station_available_for": ["Chennai"]},
@@ -11,5 +11,12 @@
   {"city": "Kochi", "state": "Kerala", "station_code": "ERS", "station_available_for": ["Kochi", "Cochin", "Ernakulam"]},
   {"city": "Pune", "state": "Maharashtra", "station_code": "PUNE", "station_available_for": ["Pune"]},
   {"city": "Ahmedabad", "state": "Gujarat", "station_code": "ADI", "station_available_for": ["Ahmedabad"]},
-  {"city": "Jaipur", "state": "Rajasthan", "station_code": "JP", "station_available_for": ["Jaipur"]}
+  {"city": "Jaipur", "state": "Rajasthan", "station_code": "JP", "station_available_for": ["Jaipur"]},
+  {"city": "Mathura", "state": "Uttar Pradesh", "station_code": "MTJ", "name": "Mathura Junction", "latitude": 27.4781, "longitude": 77.6722, "station_available_for": ["Mathura"]},
+  {"city": "Goverdhan", "state": "Uttar Pradesh", "station_code": "GDO", "name": "Goverdhan Railway Station", "station_available_for": ["Goverdhan", "Govardhan"], "rail_fallback_codes": ["MTJ", "BTE"]},
+  {"city": "Agra", "state": "Uttar Pradesh", "station_code": "AGC", "name": "Agra Cantt", "latitude": 27.15889, "longitude": 77.99056, "station_available_for": ["Agra"]},
+  {"city": "Palwal", "state": "Haryana", "station_code": "PWL", "name": "Palwal Railway Station", "latitude": 28.15158, "longitude": 77.3418, "station_available_for": ["Palwal"]},
+  {"city": "Bharatpur", "state": "Rajasthan", "station_code": "BTE", "name": "Bharatpur Junction", "latitude": 27.23711, "longitude": 77.48861, "station_available_for": ["Bharatpur"]},
+  {"city": "Aligarh", "state": "Uttar Pradesh", "station_code": "ALJN", "name": "Aligarh Junction", "latitude": 27.88958, "longitude": 78.07456, "station_available_for": ["Aligarh"]},
+  {"city": "Ghaziabad", "state": "Uttar Pradesh", "station_code": "GZB", "name": "Ghaziabad Junction", "station_available_for": ["Ghaziabad"]}
 ]

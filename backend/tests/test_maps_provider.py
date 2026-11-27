@@ -5,7 +5,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from app.agents.graph import LangGraphTripPlanner
+from app.agents.graph import LangGraphTripPlanner, ProgressCallback, ProgressStage, ProgressStatus
 from app.core.config import Settings
 from app.core.security import utc_now
 from app.db.session import create_redis_client
@@ -47,7 +47,7 @@ class StaticIntentModel:
 
 
 class StaticRoadProvider:
-    def __init__(self, *, distance_km: Decimal, duration_minutes: int) -> None:
+    def __init__(self, *, distance_km: Decimal, duration_minutes: int | None) -> None:
         self.distance_km = distance_km
         self.duration_minutes = duration_minutes
 
@@ -243,12 +243,14 @@ async def _run_road_plan(
     settings: Settings,
     *,
     distance_km: Decimal,
-    duration_minutes: int,
-    deadline: datetime,
+    duration_minutes: int | None,
+    deadline: datetime | None,
     now: datetime | None = None,
     min_stay_hours: int = 6,
     destination: str = "Puducherry",
     end_date: date = date(2026, 10, 30),
+    one_way: bool = False,
+    progress_callback: ProgressCallback | None = None,
 ) -> TripResponse:
     osm_settings = settings.model_copy(
         update={
@@ -271,8 +273,9 @@ async def _run_road_plan(
         destinations=[destination],
         start_date=date(2026, 10, 30),
         end_date=end_date,
-        budget=Decimal("1000000"),
+        budget=None if one_way else Decimal("1000000"),
         return_deadline=deadline,
+        return_to_origin=False if one_way else None,
     )
     road_provider = StaticRoadProvider(
         distance_km=distance_km,
@@ -294,10 +297,36 @@ async def _run_road_plan(
     )
     return await planner.run(
         conversation_id=None,
-        user_prompt="city-only fake provider test",
+        user_prompt="one-way by road" if one_way else "city-only fake provider test",
         previous_trip=None,
         chat_mode="saved",
+        progress_callback=progress_callback,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duration", [120, None])
+async def test_one_way_road_status_reflects_routing_evidence(
+    settings: Settings, duration: int | None,
+) -> None:
+    progress: list[tuple[ProgressStage, ProgressStatus]] = []
+
+    async def record(stage: ProgressStage, status: ProgressStatus) -> None:
+        progress.append((stage, status))
+
+    response = await _run_road_plan(
+        settings, distance_km=Decimal("100"), duration_minutes=duration,
+        deadline=None, one_way=True, progress_callback=record,
+    )
+    assert response.trip_type == "one_way"
+    if duration is not None:
+        assert ("research", "completed") in progress
+        assert response.feasible is True
+        assert response.route_legs[0].duration_source == "osrm"
+    else:
+        assert ("research", "degraded") in progress
+        assert response.feasible is None
+        assert next(source for source in response.data_sources if source.name == "osrm").reason == "provider_error"
 
 
 def _assert_no_positive_duration_overlaps(response: TripResponse) -> None:

@@ -71,6 +71,8 @@ class RouteLeg(StrictSchema):
 class TransportOption(StrictSchema):
     origin: str
     destination: str
+    origin_hub_code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    destination_hub_code: str | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: TransportMode
     provider: str
     duration_minutes: int | None = Field(default=None, ge=0)
@@ -98,6 +100,7 @@ class TransportOption(StrictSchema):
     alternatives: list[FlightSearchAlternative] = Field(default_factory=list)
     service_alternatives: list[SurfaceSearchAlternative] = Field(default_factory=list)
 
+
     @field_validator("availability", mode="before")
     @classmethod
     def normalize_legacy_availability(cls, value: object) -> object:
@@ -107,6 +110,23 @@ class TransportOption(StrictSchema):
     def validate_duration_range(self) -> "TransportOption":
         _validate_duration_range(self.duration_minutes_min, self.duration_minutes_max)
         return self
+
+
+class ConnectionAlternative(StrictSchema):
+    hub_code: str
+    hub_name: str
+    distance_to_destination_km: Decimal = Field(ge=0)
+    segments: list[TransportOption]
+    road_fallback: TransportOption
+
+
+class ConnectingRoutes(StrictSchema):
+    origin: str
+    destination: str
+    local_airport_code: str | None = None
+    local_station_code: str | None = None
+    flights: list[ConnectionAlternative] = Field(default_factory=list)
+    trains: list[ConnectionAlternative] = Field(default_factory=list)
 
 
 def _validate_duration_range(minimum: int | None, maximum: int | None) -> None:
