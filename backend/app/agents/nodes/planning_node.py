@@ -69,12 +69,29 @@ def build_planning_node(
         price_warnings: list[str] = []
         weather: list[WeatherForecast] = []
         if price_engine is not None:
+            focus = state.get("response_focus")
+            previous = state["previous_trip"]
+            reuse_stay = (
+                focus is not None and previous is not None
+                and requirements.start_date == previous.requirements.start_date
+                and requirements.end_date == previous.requirements.end_date
+                and requirements.travelers == previous.requirements.travelers
+            )
             fare_plan, price_sources, price_warnings, weather = await price_engine.enrich_plan(
                 trip_id=state["trip_id"],
                 requirements=requirements,
                 plan=fare_plan,
                 persist_history=state["chat_mode"] != "temporary",
+                include_weather=focus is None,
+                previous_hotels=previous.hotels if reuse_stay and previous is not None else None,
+                transport_modes=list(requirements.preferred_modes) if focus == "mode" else None,
             )
+            if reuse_stay and previous is not None:
+                weather = previous.weather
+                price_sources.extend(
+                    source for source in previous.data_sources
+                    if source.name in {"serpapi_hotels", "weather"}
+                )
             fare_plan = estimator.reselect_priced_plan(
                 fare_plan, requirements=requirements, road_legs=route_legs,
             )

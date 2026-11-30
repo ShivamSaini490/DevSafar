@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from app.agents.llm import RETURN_TIME_ASSUMPTION, ConversationalReply, IntentModel
+from app.agents.llm import RETURN_TIME_ASSUMPTION, ConversationalReply, FocusedLookup, IntentModel
 from app.agents.state import TravelState
 from app.i18n.messages import (
     NOTICE_DEFINITIONS,
@@ -24,7 +24,7 @@ from app.schemas.trip import (
     TripType,
     TripTypeReason,
 )
-from app.utils.datetime_utils import india_now
+from app.utils.datetime_utils import as_india_time, india_now
 
 TRAVELER_ASSUMPTION = "Travelers not specified; assuming 1."
 _PLACE_CHARACTER = re.compile(r"[A-Za-z\u0900-\u097f]")
@@ -55,6 +55,11 @@ _DATE_SIGNAL = re.compile(
     r"nov(?:ember)?|dec(?:ember)?))\b",
     re.IGNORECASE,
 )
+_TOMORROW = re.compile(r"\btomorrow\b", re.IGNORECASE)
+_KAL = re.compile(r"\b(?:kal|kl|कल)\b", re.IGNORECASE)
+_TODAY = re.compile(r"\b(?:today|aaj|आज)\b", re.IGNORECASE)
+_PAST_SIGNAL = re.compile(r"\b(?:yesterday|last|tha|thi|gaya|gayi|was)\b", re.IGNORECASE)
+_MODE_EXCLUSION = re.compile(r"\b(?:not|no|except|don['’]t|mat|nahi|nahin|bina)\b", re.IGNORECASE)
 _DEADLINE_SIGNAL = re.compile(
     r"\b(?:office\s+by|return\s+by|back\s+by|deadline|before)\b",
     re.IGNORECASE,
@@ -70,12 +75,14 @@ _MODE_PATTERNS: tuple[tuple[TravelMode, re.Pattern[str]], ...] = (
     ("road", re.compile(r"\b(?:road|car|gaadi|gadi|drive)\b", re.IGNORECASE)),
 )
 _BUDGET_EDIT = re.compile(
+    r"(?:(?:mere paas|i have)\s+)?"
     r"(?:(?:(?:my|mera|mere)\s+)?(?:total\s+)?budget\s*"
     r"(?:(?:is|of|hai|itna|sirf|only)\s+)*[:=]?\s*|(?:within|under|up to|max)\s+)?"
     r"(?:₹\s*|(?:inr|rs\.?)\s*)?"
     r"(?P<amount>(?:\d{1,12}|\d{1,3}(?:,\d{3}){1,3}|\d{1,2}(?:,\d{2}){1,4},\d{3})"
     r"(?:\.\d{1,2})?)\s*"
     r"(?P<scale>k|thousand|hazaar|hazar)?\s*(?:rupees?|rupaye|inr|rs\.?)?"
+    r"(?:\s+(?:ka|ke)\s+budget(?:\s+(?:mein|main|me))?)?"
     r"(?:\s+(?:hai|hi|tak|only|max|ke andar))*",
     re.IGNORECASE,
 )
@@ -118,7 +125,7 @@ def _trip_preference_edit(
             updates["preferred_modes"] = [_MODE_ALIASES[mode["mode"].casefold()]]
         else:
             return None
-    focus: TripFocusKind = "mode" if "preferred_modes" in updates else "budget"
+    focus: TripFocusKind = "budget" if "budget" in updates else "mode"
     return previous_trip.requirements.model_copy(deep=True, update=updates), focus
 
 
@@ -353,6 +360,74 @@ def _suggested_followups(
     return list(dict.fromkeys(suggestions))[:3]
 
 
+def _apply_relative_departure(requirements: TripRequirements, prompt: str, now: datetime) -> None:
+    if _DATE_SIGNAL.search(prompt) or _RETURN_SIGNAL.search(prompt):
+        return
+    today = as_india_time(now).date()
+    if _TOMORROW.search(prompt) or (_KAL.search(prompt) and not _PAST_SIGNAL.search(prompt)):
+        requirements.start_date = today + timedelta(days=1)
+    elif _TODAY.search(prompt):
+        requirements.start_date = today
+
+
+def _prepare_lookup(
+    lookup: FocusedLookup, previous_trip: TripResponse | None, prompt: str, now: datetime,
+    language: Language,
+) -> str | None:
+    requirements = lookup.requirements
+    requirements.language = language
+    today = as_india_time(now).date()
+    _apply_relative_departure(requirements, prompt, now)
+    previous = previous_trip.requirements if previous_trip is not None else None
+    if previous is not None:
+        if not requirements.destinations and requirements.origin in {None, previous.origin}:
+            requirements.destinations = list(previous.destinations)
+        if requirements.destinations == previous.destinations and requirements.origin is None:
+            requirements.origin = previous.origin
+        if (
+            lookup.kind in {"transport", "hotels"}
+            and requirements.destinations == previous.destinations
+            and requirements.origin == previous.origin
+            and previous.start_date is not None
+            and previous.start_date >= today
+        ):
+            if requirements.start_date is None:
+                requirements.start_date = previous.start_date
+            if requirements.start_date == previous.start_date and requirements.end_date is None:
+                requirements.end_date = previous.end_date
+
+    if not requirements.destinations or not all(_valid_place(city) for city in requirements.destinations):
+        return message("lookup.destination", language)
+    if lookup.kind == "transport":
+        if not _valid_place(requirements.origin):
+            return message("notice.missing_origin", language)
+        if requirements.destinations == [requirements.origin]:
+            return message("notice.identical_places", language)
+        if requirements.start_date is None or requirements.start_date < today:
+            return message("lookup.transport_date", language)
+        named_modes = [mode for mode, pattern in _MODE_PATTERNS if pattern.search(prompt)]
+        if len(named_modes) == 1 and not _MODE_EXCLUSION.search(prompt):
+            requirements.preferred_modes = named_modes
+        requirements.return_to_origin = requirements.return_to_origin is True
+        if requirements.return_to_origin and (
+            requirements.end_date is None or requirements.end_date < requirements.start_date
+        ):
+            return message("lookup.return_date", language)
+        if not requirements.return_to_origin:
+            requirements.end_date = requirements.start_date
+    elif lookup.kind == "hotels":
+        if (
+            requirements.start_date is None or requirements.start_date < today
+            or requirements.end_date is None or requirements.end_date <= requirements.start_date
+        ):
+            return message("lookup.hotel_dates", language)
+    elif lookup.kind == "weather" and requirements.start_date is None:
+        if _PAST_SIGNAL.search(prompt):
+            return message("lookup.empty.weather", language)
+        requirements.start_date = today
+    return None
+
+
 def build_intent_node(
     intent_model: IntentModel,
     *,
@@ -372,7 +447,7 @@ def build_intent_node(
             )
         )
         if _GREETING.fullmatch(chat_text):
-            requirements: TripRequirements | ConversationalReply = ConversationalReply(
+            requirements: TripRequirements | ConversationalReply | FocusedLookup = ConversationalReply(
                 message("assistant.greeting", language)
             )
         elif _CHECK_IN.fullmatch(chat_text) or chat_text in _HINGLISH_CHECK_INS:
@@ -388,6 +463,12 @@ def build_intent_node(
                 user_prompt=user_prompt,
                 previous_trip=previous_trip,
             )
+        now = now_provider()
+        if isinstance(requirements, FocusedLookup):
+            clarification = _prepare_lookup(requirements, previous_trip, user_prompt, now, language)
+            if clarification is None:
+                return {"requirements": requirements.requirements, "lookup_kind": requirements.kind}
+            requirements = ConversationalReply(clarification)
         if isinstance(requirements, ConversationalReply):
             return {
                 "final_response": TripResponse(
@@ -400,11 +481,13 @@ def build_intent_node(
                     budget=empty_budget(),
                 ),
             }
+        if preference_edit is None:
+            _apply_relative_departure(requirements, user_prompt, now)
         blocking, notices = _apply_smart_intent(
             requirements,
             user_prompt=state["user_prompt"],
             previous_trip=state["previous_trip"],
-            now=now_provider(),
+            now=now,
             preserve_trip_preferences=preference_edit is not None,
         )
         all_notices = [*blocking, *notices]
@@ -437,6 +520,16 @@ def build_intent_node(
                 "suggested_followups": suggested_followups,
                 "final_response": response,
             }
+        if response_focus is None and previous_trip is not None and requirements.budget is not None:
+            old = previous_trip.requirements
+            if (
+                old.budget != requirements.budget
+                and old.origin == requirements.origin
+                and old.destinations == requirements.destinations
+                and old.start_date == requirements.start_date
+                and old.end_date == requirements.end_date
+            ):
+                response_focus = "budget"
         return {
             "requirements": requirements,
             "response_focus": response_focus,

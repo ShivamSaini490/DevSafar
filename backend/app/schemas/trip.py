@@ -28,6 +28,7 @@ TripTypeReason = Literal[
 TravelMode = Literal["train", "flight", "bus", "road"]
 TravelPriority = Literal["cheapest", "fastest"]
 TripFocusKind = Literal["budget", "mode"]
+BudgetFit = Literal["within_budget", "possibly_within_budget", "over_budget", "unknown"]
 
 
 def canonical_place_name(value: str) -> str:
@@ -126,6 +127,13 @@ class Notice(StrictSchema):
     message: str = Field(min_length=1, max_length=500)
 
 
+class ModeBudgetFit(StrictSchema):
+    transport: BudgetFit
+    trip: BudgetFit
+    remaining_after_transport_min: Decimal | None = Field(default=None, ge=0)
+    remaining_after_transport_max: Decimal | None = Field(default=None, ge=0)
+
+
 class ModeComparison(StrictSchema):
     mode: Literal["road", "train", "bus", "flight"]
     duration_minutes_min: int | None = Field(default=None, ge=0)
@@ -136,6 +144,7 @@ class ModeComparison(StrictSchema):
     recommended: bool | None = None
     notes: list[str] = Field(default_factory=list)
     mixed_confidence: bool = False
+    budget_fit: ModeBudgetFit | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_duration_range(self) -> "ModeComparison":

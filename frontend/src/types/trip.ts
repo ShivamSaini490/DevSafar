@@ -344,6 +344,8 @@ export interface BookingLink {
   note: string
 }
 
+export type BudgetFit = 'within_budget' | 'possibly_within_budget' | 'over_budget' | 'unknown'
+
 export interface ModeComparison {
   mode: TravelMode
   duration_minutes_min: number | null
@@ -354,6 +356,12 @@ export interface ModeComparison {
   recommended: boolean | null
   notes: string[]
   mixed_confidence: boolean
+  budget_fit?: {
+    transport: BudgetFit
+    trip: BudgetFit
+    remaining_after_transport_min: DecimalString | null
+    remaining_after_transport_max: DecimalString | null
+  } | null
 }
 
 export interface WeatherForecast {

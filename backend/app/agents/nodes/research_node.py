@@ -28,6 +28,18 @@ def build_research_node(
         if requirements is None or fetched_at is None:
             raise ValueError("Research requires validated requirements and fetched_at")
         providers = provider_factory(fetched_at)
+        if state.get("response_focus") is not None:
+            route_legs = await providers.maps.route_legs(requirements)
+            previous = state["previous_trip"]
+            return {
+                "route_options": route_legs,
+                "attractions": previous.attractions if previous else [],
+                "destination_knowledge": previous.destination_tips if previous else [],
+                "provider_sources": [
+                    source for source in provider_sources(providers, fetched_at)
+                    if source.name == providers.maps_source_name
+                ],
+            }
         route_legs, transport, hotels, attractions, rag_results = await asyncio.gather(
             providers.maps.route_legs(requirements),
             providers.transport.options(requirements),

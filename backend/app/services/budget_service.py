@@ -6,9 +6,10 @@ from app.core.security import utc_now
 from app.i18n.messages import Language, message
 from app.schemas.attraction import AttractionOption
 from app.schemas.budget import BudgetBreakdown, BudgetCategory
+from app.schemas.common import PriceQuote
 from app.schemas.hotel import HotelOption
 from app.schemas.transport import RouteLeg, TransportOption
-from app.schemas.trip import ModeComparison, TripRequirements
+from app.schemas.trip import BudgetFit, ModeBudgetFit, ModeComparison, TripRequirements
 from app.utils.currency_utils import all_amounts_known, sum_known_amounts
 
 
@@ -37,6 +38,20 @@ def _priced_category(
 
 
 class BudgetService:
+    @staticmethod
+    def compare_modes(comparisons: list[ModeComparison], cap: Decimal) -> list[ModeComparison]:
+        result = []
+        for row in comparisons:
+            transport_low, transport_high = _price_bounds(row.transport_price)
+            transport_fit = _budget_fit(transport_low, transport_high, cap)
+            trip_fit = _budget_fit(*_price_bounds(row.total_price), cap)
+            fit = ModeBudgetFit(transport=transport_fit, trip=trip_fit)
+            if transport_low is not None and transport_high is not None and transport_high <= cap:
+                fit.remaining_after_transport_min = cap - transport_high
+                fit.remaining_after_transport_max = cap - transport_low
+            result.append(row.model_copy(update={"budget_fit": fit}))
+        return result
+
     @staticmethod
     def build_estimated_range(
         *,
@@ -409,8 +424,15 @@ class BudgetService:
         )
 
 
-def _price_bounds(quote: object) -> tuple[Decimal | None, Decimal | None]:
-    amount = getattr(quote, "amount", None)
-    if amount is not None:
-        return amount, amount
-    return getattr(quote, "amount_min", None), getattr(quote, "amount_max", None)
+def _price_bounds(quote: PriceQuote) -> tuple[Decimal | None, Decimal | None]:
+    if quote.amount_min is not None and quote.amount_max is not None:
+        return quote.amount_min, quote.amount_max
+    return quote.amount, quote.amount
+
+
+def _budget_fit(low: Decimal | None, high: Decimal | None, cap: Decimal) -> BudgetFit:
+    if low is None or high is None:
+        return "unknown"
+    if low > cap:
+        return "over_budget"
+    return "within_budget" if high <= cap else "possibly_within_budget"

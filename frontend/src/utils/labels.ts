@@ -87,6 +87,19 @@ const en = {
   totalTripCost: 'Total travelling / trip cost',
   knownSubtotal: 'Known subtotal',
   yourBudget: 'Your budget',
+  budgetComparison: 'Compare against your budget',
+  transportTotal: 'Transport total',
+  estimatedTripTotal: 'Estimated trip total',
+  leftAfterTransport: 'Left after transport',
+  budgetFit: {
+    within_budget: 'Within budget',
+    possibly_within_budget: 'Only the lower end fits',
+    over_budget: 'Over budget',
+    unknown: 'Cost unknown',
+  },
+  budgetCostScope: 'Trip estimates include food, local travel and modeled stays. Optional activities and unpriced costs are extra.',
+  trainFareCaveat: 'Estimated train fare. Check the final fare and seat availability before booking.',
+  budgetResultsUnavailable: 'A fare-by-fare comparison is unavailable for this result.',
   combinedRange: 'Combined range',
   liveBasedPart: 'Live-based part',
   formulaBasedPart: 'Formula-based part',
@@ -141,7 +154,8 @@ const en = {
 type Labels = {
   [Key in keyof typeof en]: Key extends 'sourceReason'
     ? Record<keyof typeof en.sourceReason, string>
-    : Key extends 'hotelRatesBasis' ? Record<keyof typeof en.hotelRatesBasis, string> : string
+    : Key extends 'hotelRatesBasis' ? Record<keyof typeof en.hotelRatesBasis, string>
+      : Key extends 'budgetFit' ? Record<keyof typeof en.budgetFit, string> : string
 }
 
 const hinglish: Labels = {
@@ -231,6 +245,19 @@ const hinglish: Labels = {
   totalTripCost: 'Travelling / trip ka total cost',
   knownSubtotal: 'Known subtotal',
   yourBudget: 'Aapka budget',
+  budgetComparison: 'Budget ke hisaab se options',
+  transportTotal: 'Safar ka total fare',
+  estimatedTripTotal: 'Trip ka estimated total',
+  leftAfterTransport: 'Safar ke baad bacha budget',
+  budgetFit: {
+    within_budget: 'Budget mein',
+    possibly_within_budget: 'Sirf lower estimate budget mein',
+    over_budget: 'Budget se upar',
+    unknown: 'Kharcha abhi unknown',
+  },
+  budgetCostScope: 'Trip estimate mein khaana, local travel aur estimated stay costs hain. Optional activities aur jin cheezon ka price nahi mila, unka kharcha alag hai.',
+  trainFareCaveat: 'Train ka fare estimate hai. Booking se pehle final fare aur seat availability check karein.',
+  budgetResultsUnavailable: 'Is result mein har mode ka budget comparison available nahi hai.',
   combinedRange: 'Combined range',
   liveBasedPart: 'Live-based hissa',
   formulaBasedPart: 'Formula-based hissa',

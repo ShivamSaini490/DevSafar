@@ -1,5 +1,21 @@
 # DevSafar backend strings for owner review
 
+| Focused lookup key | English | Hinglish |
+| --- | --- | --- |
+| `lookup.destination` | Which city should I check? | Kaunsi city check karun? |
+| `lookup.transport_date` | Share your route and travel date so I can check the right fares and schedules. | Route aur travel date bataiye, taaki main sahi fares aur timings check kar sakun. |
+| `lookup.return_date` | Share the route and both dates for the round-trip search. | Round-trip search ke liye route aur jaane-wapas aane ki dates bataiye. |
+| `lookup.hotel_dates` | Which city and check-in and check-out dates should I use for the hotel search? | Hotel search ke liye city, check-in aur check-out dates bataiye. |
+| `lookup.unavailable` | Price unavailable | Price abhi unavailable hai |
+| `lookup.search_result` | search result | search mein mila |
+| `lookup.previous` | last recorded price | aakhri recorded price |
+| `lookup.estimate` | estimate | estimate |
+| `lookup.booking_caveat` | Check the current price and availability with the provider before booking. | Booking se pehle current price aur availability provider par check karein. |
+| `lookup.empty.transport` | I couldn’t find transport data for that route and date. | Is route aur date ke liye transport data nahi mila. |
+| `lookup.empty.hotels` | I couldn’t find hotel data for that city and those dates. | Is city aur dates ke liye hotel data nahi mila. |
+| `lookup.empty.weather` | I couldn’t get a forecast for that city and date. | Is city aur date ka forecast nahi mila. |
+| `lookup.empty.attractions` | I couldn’t verify places to visit from the available sources. | Available sources se ghoomne ki places verify nahi ho paayin. |
+
 This file mirrors every key in `backend/app/i18n/messages.py`. Parameters inside
 `{braces}` are formatted by Python and must remain identical in both languages.
 Hinglish output is intentionally Roman script.
@@ -15,6 +31,10 @@ Hinglish output is intentionally Roman script.
 | `assistant.cost.budget_fit` | the estimate fits your budget | estimate aapke budget mein fit hai |
 | `assistant.cost.budget_range` | only the lower end fits your budget | sirf lower estimate budget mein fit hai |
 | `assistant.cost.budget_over` | even the lower estimate exceeds your budget | lower estimate bhi aapke budget se zyada hai |
+| `assistant.budget_compare.fit` | Some trip estimates fit your ₹{budget} budget. Compare fares and how much is left after transport below. | Kuch trip estimates aapke ₹{budget} budget mein fit hain. Neeche fare aur safar ke baad bacha budget dekhein. |
+| `assistant.budget_compare.possible` | Your ₹{budget} budget can work at the lower end of some estimates. Check the fare and other costs before booking. | Kuch options ka lower estimate ₹{budget} mein fit hai. Booking se pehle fare aur baaki kharche check karein. |
+| `assistant.budget_compare.transport_only` | Some transport fares fit ₹{budget}. Check the amount left for food, local travel and any stay. | Kuch transport fares ₹{budget} mein fit hain. Khaane, local travel aur stay ke liye bachi rakam dekhein. |
+| `assistant.budget_compare.check_options` | I couldn’t identify a trip that fits ₹{budget} from the available pricing. See which costs are above budget or still unknown. | Jo prices mile unse ₹{budget} mein fit trip identify nahi hua. Neeche dekhein kaunsa kharcha budget se upar hai aur kaunsa abhi unknown hai. |
 | `assistant.summary` | Feasibility: {feasibility}. Main reason: {reason}. {cost_sentence} | Feasibility: {feasibility}. Main reason: {reason}. {cost_sentence} |
 | `assistant.feasibility.yes` | yes | haan |
 | `assistant.feasibility.no` | no | nahi |

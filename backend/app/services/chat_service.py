@@ -39,6 +39,14 @@ def summarize_trip(response: TripResponse) -> str:
         questions = [item.message for item in response.notices if item.severity == "blocking"]
         if questions:
             return " ".join(questions)
+    if (
+        response.status == "completed"
+        and response.requirements.budget is not None
+        and response.response_focus is not None
+        and response.response_focus.kind == "budget"
+        and any(row.budget_fit is not None for row in response.mode_comparison)
+    ):
+        return _summarize_budget(response, response.requirements.budget)
     feasibility = message(
         "assistant.feasibility.yes"
         if response.feasible is True
@@ -151,6 +159,22 @@ def summarize_trip(response: TripResponse) -> str:
         message("assistant.mode_focus", language, mode=mode_label, summary=summary)
         if requested_modes and mode_label else summary
     )
+
+
+def _summarize_budget(response: TripResponse, cap: Decimal) -> str:
+    eligible = [
+        row.budget_fit for row in response.mode_comparison
+        if row.budget_fit is not None and row.meets_deadline_estimate is not False
+    ]
+    if any(fit.trip == "within_budget" for fit in eligible):
+        outcome = "fit"
+    elif any(fit.trip == "possibly_within_budget" for fit in eligible):
+        outcome = "possible"
+    elif any(fit.transport == "within_budget" for fit in eligible):
+        outcome = "transport_only"
+    else:
+        outcome = "check_options"
+    return message(f"assistant.budget_compare.{outcome}", response.language, budget=_format_inr(cap))
 
 
 def _format_inr(value: Decimal) -> str:

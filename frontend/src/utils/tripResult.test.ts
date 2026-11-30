@@ -109,32 +109,53 @@ describe('trip result helpers', () => {
     expect(focusedHtml).not.toContain('Trip summary')
   })
 
-  it('shows the ₹5,000 shortlist without repeating the full report or ₹9,320 flight', () => {
+  it('explains which fares fit ₹5,000 and only expands the eligible modes', () => {
     const trip = fixtureTrip()
     const flight = trip.transport_options.find((option) => option.mode === 'flight')!
-    const bus = { ...flight, mode: 'bus' as const, price: { ...flight.price, amount: '3001' } }
+    const flightFare = { ...flight.price, amount: '9320' }
+    const trainFare = { ...flight.price, amount: null, amount_min: '1200', amount_max: '2000', price_type: 'estimate' as const, status: 'formula_estimate' as const }
+    const train = { ...flight, mode: 'train' as const, price: trainFare }
+    const unknownFare = { ...flight.price, amount: null, amount_min: null, amount_max: null, price_type: 'unknown' as const, status: 'unavailable' as const }
+    const row = trip.mode_comparison[0]
     const focused: TripResponse = {
       ...trip,
       requirements: { ...trip.requirements, budget: '5000' },
-      response_focus: { kind: 'budget', modes: ['bus'] },
-      transport_options: [{ ...flight, price: { ...flight.price, amount: '9320' } }, bus],
-      mode_comparison: [{
-        ...trip.mode_comparison[0],
-        mode: 'bus',
-        total_price: { ...trip.mode_comparison[0].total_price, amount: null, amount_min: '3651', amount_max: '4401' },
-      }],
+      response_focus: { kind: 'budget', modes: ['train'] },
+      transport_options: [{ ...flight, price: flightFare }, train],
+      mode_comparison: [
+        {
+          ...row, mode: 'flight', recommended: true, transport_price: flightFare,
+          total_price: { ...row.total_price, amount: null, amount_min: '9970', amount_max: '10720' },
+          budget_fit: { transport: 'over_budget', trip: 'over_budget', remaining_after_transport_min: null, remaining_after_transport_max: null },
+        },
+        {
+          ...row, mode: 'train', recommended: false, transport_price: trainFare,
+          total_price: { ...row.total_price, amount: null, amount_min: '1850', amount_max: '3400' },
+          budget_fit: { transport: 'within_budget', trip: 'within_budget', remaining_after_transport_min: '3000', remaining_after_transport_max: '3800' },
+        },
+        {
+          ...row, mode: 'bus', recommended: false, transport_price: unknownFare, total_price: unknownFare,
+          budget_fit: { transport: 'unknown', trip: 'unknown', remaining_after_transport_min: null, remaining_after_transport_max: null },
+        },
+      ],
     }
     const html = renderToStaticMarkup(createElement(TripResultView, { trip: focused }))
-    expect(html).toContain('aria-label="Bus"')
+    expect(html).toContain('aria-label="Train"')
     expect(html).toContain('₹5,000')
-    expect(html).toContain('₹3,651 - ₹4,401')
-    expect(html).not.toMatch(/₹9,320|Trip summary|>Hotels<|>Attractions<|aria-label="(Flight|Train|By road)"/)
+    expect(html).toContain('₹9,320')
+    expect(html).toContain('Budget se upar')
+    expect(html).toContain('₹1,200 - ₹2,000')
+    expect(html).toContain('₹1,850 - ₹3,400')
+    expect(html).toContain('₹3,000 - ₹3,800')
+    expect(html).toContain('Train ka fare estimate hai')
+    expect(html).toContain('Kharcha abhi unknown')
+    expect(html).not.toMatch(/Trip summary|>Hotels<|>Attractions<|aria-label="(Flight|Bus|By road)"/)
 
-    const empty = renderToStaticMarkup(createElement(TripResultView, {
-      trip: { ...focused, response_focus: { kind: 'budget', modes: [] } },
+    const legacy = renderToStaticMarkup(createElement(TripResultView, {
+      trip: { ...focused, mode_comparison: [], response_focus: { kind: 'budget', modes: [] } },
     }))
-    expect(empty).toContain('₹5,000 ke andar koi matching trip estimate nahi mila.')
-    expect(empty).not.toContain('aria-label="Bus"')
+    expect(legacy).toContain('har mode ka budget comparison available nahi hai')
+    expect(legacy).not.toContain('aria-label="Train"')
   })
 
   it('opens a fixed Google Maps origin with encoded route fields', () => {

@@ -5,8 +5,10 @@ from app.agents.state import TravelState
 from app.core.constants import MAX_PLANNING_RETRIES
 
 
-def after_intent(state: TravelState) -> Literal["research", "end"]:
-    return "end" if state["final_response"] is not None else "research"
+def after_intent(state: TravelState) -> Literal["research", "lookup", "end"]:
+    if state["final_response"] is not None:
+        return "end"
+    return "lookup" if state.get("lookup_kind") is not None else "research"
 
 
 def after_validation(state: TravelState) -> Literal["planning", "response"]:

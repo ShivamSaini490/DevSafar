@@ -15,7 +15,6 @@ from app.schemas.budget import empty_budget
 from app.schemas.trip import (
     ModeComparison,
     Notice,
-    TravelMode,
     TripFocusKind,
     TripRequirements,
     TripResponse,
@@ -23,6 +22,7 @@ from app.schemas.trip import (
     TripStatus,
 )
 from app.services.booking_service import BookingService
+from app.services.budget_service import BudgetService
 from app.services.connecting_routes import build_connecting_routes
 from app.services.price_engine import PriceEngine
 
@@ -55,25 +55,14 @@ def _followup_focus(
         return None
     if kind == "mode":
         return TripResponseFocus(kind=kind, modes=requirements.preferred_modes)
-    within_budget: list[TravelMode] = []
-    possible: list[TravelMode] = []
-    cap = requirements.budget
-    if cap is not None:
-        for comparison in comparisons:
-            if requirements.preferred_modes and comparison.mode not in requirements.preferred_modes:
-                continue
-            if comparison.meets_deadline_estimate is False:
-                continue
-            quote = comparison.total_price
-            low = quote.amount if quote.amount is not None else quote.amount_min
-            high = quote.amount if quote.amount is not None else quote.amount_max
-            if low is None or high is None:
-                continue
-            if high <= cap:
-                within_budget.append(comparison.mode)
-            elif low <= cap:
-                possible.append(comparison.mode)
-    return TripResponseFocus(kind=kind, modes=within_budget or possible)
+    modes = [
+        row.mode for row in comparisons
+        if row.budget_fit is not None
+        and row.budget_fit.trip in {"within_budget", "possibly_within_budget"}
+        and row.meets_deadline_estimate is not False
+        and (not requirements.preferred_modes or row.mode in requirements.preferred_modes)
+    ]
+    return TripResponseFocus(kind=kind, modes=modes)
 
 
 def build_response_node(settings: Settings, *, price_engine: PriceEngine | None = None) -> Any:
@@ -103,13 +92,22 @@ def build_response_node(settings: Settings, *, price_engine: PriceEngine | None 
             for source in state["provider_sources"]
         ]
         status: TripStatus = "failed" if state["status"] == "failed" else "completed"
-        connections = await build_connecting_routes(
-            requirements, state["route_options"],
-            fetched_at=state["fetched_at"] or utc_now(),
-            geocode=price_engine.geocode if price_engine is not None else None,
-            transport_options=state["transport_options"],
-        )
-        if price_engine is not None:
+        focus_kind = state.get("response_focus")
+        previous = state["previous_trip"]
+        if focus_kind is None:
+            connections = await build_connecting_routes(
+                requirements, state["route_options"],
+                fetched_at=state["fetched_at"] or utc_now(),
+                geocode=price_engine.geocode if price_engine is not None else None,
+                transport_options=state["transport_options"],
+            )
+        elif previous is not None and requirements.start_date == previous.requirements.start_date and (
+            requirements.end_date == previous.requirements.end_date
+        ):
+            connections = previous.connecting_routes
+        else:
+            connections = []
+        if focus_kind is None and price_engine is not None:
             alternatives = [item for route in connections for item in [*route.trains, *route.flights]]
             segments = [segment for item in alternatives for segment in item.segments]
             if segments:
@@ -124,13 +122,14 @@ def build_response_node(settings: Settings, *, price_engine: PriceEngine | None 
                     results = iter(enriched)
                     for alternative in alternatives:
                         alternative.segments = [next(results) for _ in alternative.segments]
+        comparisons = state["mode_comparison"]
+        if requirements.budget is not None:
+            comparisons = BudgetService.compare_modes(comparisons, requirements.budget)
         response = TripResponse(
             trip_id=state["trip_id"],
             status=status,
             requirements=requirements,
-            response_focus=_followup_focus(
-                state.get("response_focus"), requirements, state["mode_comparison"]
-            ),
+            response_focus=_followup_focus(focus_kind, requirements, comparisons),
             trip_type=requirements.trip_type,
             trip_type_reason=requirements.trip_type_reason,
             language=language,
@@ -153,7 +152,7 @@ def build_response_node(settings: Settings, *, price_engine: PriceEngine | None 
                 state["route_options"],
                 state["hotels"],
             ),
-            mode_comparison=state["mode_comparison"],
+            mode_comparison=comparisons,
             weather=state["weather"],
         )
         return {

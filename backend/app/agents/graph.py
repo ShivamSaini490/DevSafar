@@ -17,6 +17,7 @@ from app.agents.llm import (
     IntentModelFailure,
 )
 from app.agents.nodes.intent_node import build_intent_node
+from app.agents.nodes.lookup_node import build_lookup_node
 from app.agents.nodes.planning_node import build_planning_node
 from app.agents.nodes.research_node import build_research_node
 from app.agents.nodes.response_node import build_response_node
@@ -148,13 +149,22 @@ class LangGraphTripPlanner:
                 ),
             ),
         )
+        workflow.add_node(
+            "lookup",
+            _progress_node("research", build_lookup_node(
+                provider_factory, settings=settings, price_engine=price_engine,
+            )),
+        )
         workflow.add_node("validation", _progress_node("validation", validation_node))
         workflow.add_node(
             "response",
             _progress_node("response", build_response_node(settings, price_engine=price_engine)),
         )
         workflow.add_edge(START, "intent")
-        workflow.add_conditional_edges("intent", after_intent, {"research": "research", "end": END})
+        workflow.add_conditional_edges(
+            "intent", after_intent, {"research": "research", "lookup": "lookup", "end": END},
+        )
+        workflow.add_edge("lookup", END)
         workflow.add_edge("research", "planning")
         workflow.add_edge("planning", "validation")
         workflow.add_conditional_edges(

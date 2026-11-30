@@ -46,6 +46,46 @@ NoticeCode = Literal[
 ]
 
 MESSAGES: dict[str, dict[Language, str]] = {
+    "lookup.destination": {
+        "en": "Which city should I check?",
+        "hinglish": "Kaunsi city check karun?",
+    },
+    "lookup.transport_date": {
+        "en": "Share your route and travel date so I can check the right fares and schedules.",
+        "hinglish": "Route aur travel date bataiye, taaki main sahi fares aur timings check kar sakun.",
+    },
+    "lookup.return_date": {
+        "en": "Share the route and both dates for the round-trip search.",
+        "hinglish": "Round-trip search ke liye route aur jaane-wapas aane ki dates bataiye.",
+    },
+    "lookup.hotel_dates": {
+        "en": "Which city and check-in and check-out dates should I use for the hotel search?",
+        "hinglish": "Hotel search ke liye city, check-in aur check-out dates bataiye.",
+    },
+    "lookup.unavailable": {"en": "Price unavailable", "hinglish": "Price abhi unavailable hai"},
+    "lookup.search_result": {"en": "search result", "hinglish": "search mein mila"},
+    "lookup.previous": {"en": "last recorded price", "hinglish": "aakhri recorded price"},
+    "lookup.estimate": {"en": "estimate", "hinglish": "estimate"},
+    "lookup.booking_caveat": {
+        "en": "Check the current price and availability with the provider before booking.",
+        "hinglish": "Booking se pehle current price aur availability provider par check karein.",
+    },
+    "lookup.empty.transport": {
+        "en": "I couldn’t find transport data for that route and date.",
+        "hinglish": "Is route aur date ke liye transport data nahi mila.",
+    },
+    "lookup.empty.hotels": {
+        "en": "I couldn’t find hotel data for that city and those dates.",
+        "hinglish": "Is city aur dates ke liye hotel data nahi mila.",
+    },
+    "lookup.empty.weather": {
+        "en": "I couldn’t get a forecast for that city and date.",
+        "hinglish": "Is city aur date ka forecast nahi mila.",
+    },
+    "lookup.empty.attractions": {
+        "en": "I couldn’t verify places to visit from the available sources.",
+        "hinglish": "Available sources se ghoomne ki places verify nahi ho paayin.",
+    },
     "assistant.greeting": {
         "en": "Hi! Where would you like to go? I can help you compare routes or plan a trip.",
         "hinglish": "Namaste! Aap kahan jana chahte hain? Main routes compare karne aur trip plan karne mein madad kar sakta hoon.",
@@ -81,6 +121,22 @@ MESSAGES: dict[str, dict[Language, str]] = {
     "assistant.cost.budget_over": {
         "en": "even the lower estimate exceeds your budget",
         "hinglish": "lower estimate bhi aapke budget se zyada hai",
+    },
+    "assistant.budget_compare.fit": {
+        "en": "Some trip estimates fit your ₹{budget} budget. Compare fares and how much is left after transport below.",
+        "hinglish": "Kuch trip estimates aapke ₹{budget} budget mein fit hain. Neeche fare aur safar ke baad bacha budget dekhein.",
+    },
+    "assistant.budget_compare.possible": {
+        "en": "Your ₹{budget} budget can work at the lower end of some estimates. Check the fare and other costs before booking.",
+        "hinglish": "Kuch options ka lower estimate ₹{budget} mein fit hai. Booking se pehle fare aur baaki kharche check karein.",
+    },
+    "assistant.budget_compare.transport_only": {
+        "en": "Some transport fares fit ₹{budget}. Check the amount left for food, local travel and any stay.",
+        "hinglish": "Kuch transport fares ₹{budget} mein fit hain. Khaane, local travel aur stay ke liye bachi rakam dekhein.",
+    },
+    "assistant.budget_compare.check_options": {
+        "en": "I couldn’t identify a trip that fits ₹{budget} from the available pricing. See which costs are above budget or still unknown.",
+        "hinglish": "Jo prices mile unse ₹{budget} mein fit trip identify nahi hua. Neeche dekhein kaunsa kharcha budget se upar hai aur kaunsa abhi unknown hai.",
     },
     "assistant.summary": {
         "en": "Feasibility: {feasibility}. Main reason: {reason}. {cost_sentence}",

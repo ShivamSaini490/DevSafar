@@ -220,6 +220,46 @@ class PriceEngine:
         self.provider_quota = ProviderCallQuota(redis)
         self.now_provider = now_provider
 
+    async def lookup_transport(
+        self, *, trip_id: UUID, requirements: TripRequirements, options: list[TransportOption],
+    ) -> list[TransportOption]:
+        async def resolve(mode: str, selected: list[TransportOption]) -> list[TransportOption]:
+            if mode == "road":
+                return selected
+            lookup = {
+                "flight": self._enrich_flights,
+                "train": self._enrich_trains,
+                "bus": self._enrich_buses,
+            }[mode]
+            rows, _, _ = await lookup(
+                trip_id=trip_id, requirements=requirements, options=selected, persist_history=False,
+            )
+            return rows
+
+        by_mode: dict[str, list[TransportOption]] = {}
+        for option in options:
+            by_mode.setdefault(option.mode, []).append(option)
+        rows = await asyncio.gather(*(resolve(mode, selected) for mode, selected in by_mode.items()))
+        return [option for group in rows for option in group]
+
+    async def lookup_hotels(
+        self, *, trip_id: UUID, requirements: TripRequirements, formulas: list[HotelOption],
+    ) -> list[HotelOption]:
+        hotels, _, _ = await self._enrich_hotels(
+            trip_id=trip_id, requirements=requirements, formulas=formulas, persist_history=False,
+        )
+        return hotels
+
+    async def lookup_weather(self, requirements: TripRequirements) -> list[WeatherForecast]:
+        start = requirements.start_date
+        if start is None:
+            return []
+        end = requirements.end_date or start
+        days = max(1, min(4, (end - start).days + 1))
+        dates = [start + timedelta(days=offset) for offset in range(days)]
+        rows, _, _ = await self._enrich_weather(requirements, report_dates=dates)
+        return rows
+
     async def enrich_plan(
         self,
         *,
@@ -227,6 +267,9 @@ class PriceEngine:
         requirements: TripRequirements,
         plan: FareEstimatePlan,
         persist_history: bool = True,
+        include_weather: bool = True,
+        previous_hotels: list[HotelOption] | None = None,
+        transport_modes: list[str] | None = None,
     ) -> tuple[FareEstimatePlan, list[DataSource], list[str], list[WeatherForecast]]:
         flight_options = [item for item in plan.transport_options if item.mode == "flight"]
         train_options = [item for item in plan.transport_options if item.mode == "train"]
@@ -234,6 +277,12 @@ class PriceEngine:
         other_options = [
             item for item in plan.transport_options if item.mode not in {"flight", "train", "bus"}
         ]
+        async def reuse_rows(rows: list[T]) -> tuple[list[T], list[str], list[str]]:
+            return rows, [], []
+
+        flights_enabled = transport_modes is None or "flight" in transport_modes
+        trains_enabled = transport_modes is None or "train" in transport_modes
+        buses_enabled = transport_modes is None or "bus" in transport_modes
         flight_task = self._timed(
             "flights",
             self._enrich_flights(
@@ -241,7 +290,7 @@ class PriceEngine:
                 requirements=requirements,
                 options=flight_options,
                 persist_history=persist_history,
-            ),
+            ) if flights_enabled else reuse_rows(flight_options),
         )
         train_task = self._timed(
             "trains",
@@ -250,7 +299,7 @@ class PriceEngine:
                 requirements=requirements,
                 options=train_options,
                 persist_history=persist_history,
-            ),
+            ) if trains_enabled else reuse_rows(train_options),
         )
         bus_task = self._timed(
             "buses",
@@ -259,18 +308,20 @@ class PriceEngine:
                 requirements=requirements,
                 options=bus_options,
                 persist_history=persist_history,
-            ),
+            ) if buses_enabled else reuse_rows(bus_options),
         )
         hotel_task = self._timed(
             "hotels",
-            self._enrich_hotels(
+            reuse_rows(previous_hotels) if previous_hotels is not None else self._enrich_hotels(
                 trip_id=trip_id,
                 requirements=requirements,
                 formulas=plan.hotels,
                 persist_history=persist_history,
             ),
         )
-        weather_task = self._timed("weather", self._enrich_weather(requirements))
+        weather_task = self._timed(
+            "weather", self._enrich_weather(requirements) if include_weather else reuse_rows([]),
+        )
         (
             (enriched_flights, flight_tried, warnings),
             (
@@ -386,7 +437,19 @@ class PriceEngine:
                 ),
             ]
         )
-        return enriched_plan, sources, list(dict.fromkeys(warnings)), weather_rows
+        skipped = {
+            name for name, included in (
+                ("serpapi_flights", flights_enabled), ("railradar_trains", trains_enabled),
+                ("apify_redbus", buses_enabled), ("weather", include_weather),
+                ("serpapi_hotels", previous_hotels is None),
+            ) if not included
+        }
+        return (
+            enriched_plan,
+            [source for source in sources if source.name not in skipped],
+            list(dict.fromkeys(warnings)),
+            weather_rows,
+        )
 
     async def _timed(self, stage: str, operation: Awaitable[T]) -> T:
         started = time.perf_counter()
@@ -957,7 +1020,7 @@ class PriceEngine:
         )
 
     async def _enrich_weather(
-        self, requirements: TripRequirements
+        self, requirements: TripRequirements, *, report_dates: list[date] | None = None,
     ) -> tuple[list[WeatherForecast], list[str], list[str]]:
         if not requirements.destinations or requirements.start_date is None:
             return [], [], []
@@ -1059,12 +1122,12 @@ class PriceEngine:
                 None,
             )
 
-        report_dates = _weather_report_dates(requirements, today=today)
+        dates = report_dates if report_dates is not None else _weather_report_dates(requirements, today=today)
         rows = await asyncio.gather(
             *(
                 resolve(destination, report_date)
                 for destination in requirements.destinations
-                for report_date in report_dates
+                for report_date in dates
             )
         )
         return (
@@ -1681,7 +1744,7 @@ class PriceEngine:
             if requirements.return_deadline is not None and last_provider_arrival is not None
             else None
         )
-        if len(options) == 1 and requirements.travelers == 1 and live_only:
+        if len(options) == 1 and requirements.travelers == 1:
             transport_quote = options[0].price
         else:
             transport_quote = PriceQuote(
@@ -2172,9 +2235,9 @@ def _quote_has_number(quote: PriceQuote) -> bool:
 
 
 def _price_bounds(quote: PriceQuote) -> tuple[Decimal | None, Decimal | None]:
-    if quote.amount is not None:
-        return quote.amount, quote.amount
-    return quote.amount_min, quote.amount_max
+    if quote.amount_min is not None and quote.amount_max is not None:
+        return quote.amount_min, quote.amount_max
+    return quote.amount, quote.amount
 
 
 def _nightly_from_total(total: PriceQuote, *, nights: int) -> PriceQuote:

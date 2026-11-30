@@ -1,16 +1,23 @@
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import Mock, patch
 
 import pytest
+from fastapi import FastAPI
+from httpx import AsyncClient
 from pydantic import SecretStr
 
-from app.agents.graph import LangGraphTripPlanner
+from app.agents.graph import LangGraphTripPlanner, ProgressStage, ProgressStatus
 from app.agents.llm import GroqIntentModel
 from app.agents.prompts import INTENT_SYSTEM_PROMPT
 from app.core.config import Settings
+from app.integrations.base import ProviderBundle
+from app.integrations.serpapi_flights import FlightProviderResult, SerpApiFlightsProvider
 from app.schemas.trip import TripRequirements, TripResponse
+from app.services.budget_service import BudgetService
 from app.services.chat_service import summarize_trip
+from app.services.price_engine import PriceEngine
 from app.utils.datetime_utils import INDIA_TIME_ZONE
 
 NOW = datetime(2026, 10, 29, 9, 0, tzinfo=INDIA_TIME_ZONE)
@@ -143,6 +150,121 @@ async def test_small_talk_skips_model_and_plan(
 class QuestionCompletion:
     async def ainvoke(self, _messages: object) -> dict[str, str]:
         return {"assistant_reply": "A hostel usually offers shared rooms and common areas."}
+
+
+class FixtureCompletion:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self.payload = payload
+
+    async def ainvoke(self, _messages: object) -> dict[str, object]:
+        return self.payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prompt", "kind", "lookup_method", "selected_mode"),
+    [
+        ("kal Hyderabad se Delhi flight ka fare?", "transport", "lookup_transport", "flight"),
+        ("kal Hyderabad se Delhi train ka fare, flight mat dekhna", "transport", "lookup_transport", "train"),
+        ("Delhi hotels 3 Nov to 5 Nov", "hotels", "lookup_hotels", None),
+        ("kal Delhi ka weather?", "weather", "lookup_weather", None),
+        ("Delhi mein ghoomne ki jagah batao", "attractions", None, None),
+    ],
+)
+async def test_focused_questions_only_use_the_relevant_lookup(
+    settings: Settings, prompt: str, kind: str, lookup_method: str | None, selected_mode: str | None,
+) -> None:
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
+    payload: dict[str, object] = {"lookup_kind": kind, "destinations": ["Delhi"]}
+    if kind == "transport":
+        payload.update(
+            origin="Hyderabad", preferred_modes=["flight", "train"] if selected_mode == "flight" else ["train"],
+        )
+    if kind == "hotels":
+        payload.update(start_date="2026-11-03", end_date="2026-11-05")
+    model = GroqIntentModel(configured, client=FixtureCompletion(payload))
+    price_engine = Mock(spec=PriceEngine)
+    price_engine.lookup_transport.side_effect = lambda **args: args["options"]
+    price_engine.lookup_hotels.side_effect = lambda **args: args["formulas"]
+    price_engine.lookup_weather.return_value = []
+    providers = Mock(side_effect=ProviderBundle.stubs)
+    planner = LangGraphTripPlanner(
+        configured, intent_model=model, price_engine=price_engine,
+        provider_factory=providers, now_provider=lambda: NOW,
+    )
+    progress: list[ProgressStage] = []
+
+    async def record(stage: ProgressStage, status: ProgressStatus) -> None:
+        if status == "started":
+            progress.append(stage)
+
+    response = await planner.run(
+        conversation_id=None, user_prompt=prompt, previous_trip=None, chat_mode="temporary",
+        progress_callback=record,
+    )
+
+    assert response.assistant_reply
+    assert response.itinerary_days == []
+    assert progress == ["intent", "research"]
+    assert [call[0] for call in price_engine.method_calls] == ([lookup_method] if lookup_method else [])
+    assert providers.call_count == (1 if kind == "attractions" else 0)
+    if selected_mode is not None:
+        options = price_engine.lookup_transport.await_args.kwargs["options"]
+        assert [option.mode for option in options] == [selected_mode]
+        assert options[0].travel_date == NOW.date() + timedelta(days=1)
+        assert selected_mode.title() in response.assistant_reply and "estimate" in response.assistant_reply
+    elif kind == "weather":
+        assert price_engine.lookup_weather.await_args.args[0].start_date == NOW.date() + timedelta(days=1)
+
+
+@pytest.mark.asyncio
+async def test_implied_trip_request_runs_planning_for_tomorrow(settings: Settings) -> None:
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
+    model = GroqIntentModel(configured, client=FixtureCompletion({
+        "lookup_kind": None, "origin": "Hyderabad", "destinations": ["Delhi"],
+    }))
+    providers = Mock(side_effect=ProviderBundle.stubs)
+    planner = LangGraphTripPlanner(
+        configured, intent_model=model, provider_factory=providers, now_provider=lambda: NOW,
+    )
+
+    response = await _run(planner, "mujhe kl Hyderabad se Delhi jana hai")
+
+    assert response.assistant_reply is None
+    assert response.requirements.start_date == NOW.date() + timedelta(days=1)
+    assert response.route_legs and response.itinerary_days
+    providers.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_missing_lookup_date_asks_before_running_providers(settings: Settings) -> None:
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
+    model = GroqIntentModel(configured, client=FixtureCompletion({
+        "lookup_kind": "transport", "origin": "Hyderabad", "destinations": ["Delhi"],
+        "preferred_modes": ["train"],
+    }))
+    providers = Mock(side_effect=ProviderBundle.stubs)
+    planner = LangGraphTripPlanner(configured, intent_model=model, provider_factory=providers)
+
+    response = await _run(planner, "Hyderabad to Delhi train fare?")
+
+    assert response.assistant_reply and "travel date" in response.assistant_reply
+    providers.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_past_weather_question_does_not_fetch_todays_forecast(settings: Settings) -> None:
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
+    model = GroqIntentModel(configured, client=FixtureCompletion({
+        "lookup_kind": "weather", "destinations": ["Delhi"],
+    }))
+    price_engine = Mock(spec=PriceEngine)
+    planner = LangGraphTripPlanner(configured, intent_model=model, price_engine=price_engine)
+
+    response = await _run(planner, "What was the weather in Delhi yesterday?")
+
+    assert response.assistant_reply and "forecast" in response.assistant_reply
+    price_engine.lookup_weather.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -289,6 +411,13 @@ async def test_numeric_budget_and_mode_followups_keep_trip_context(
     updated = await _run(planner, "mera budget 10k hai", revised)
     assert updated.requirements.budget == Decimal("10000")
     assert updated.requirements.preferred_modes == ["road"]
+    for prompt in ("5000 ke budget mein", "mere paas ₹5,000 ka budget hai aur train"):
+        comparison = await _run(planner, prompt, initial)
+        assert comparison.requirements.budget == Decimal("5000")
+        assert comparison.response_focus is not None and comparison.response_focus.kind == "budget"
+        assert comparison.requirements.destinations == initial.requirements.destinations
+        if "train" in prompt:
+            assert comparison.requirements.preferred_modes == ["train"]
     no_match = await _run(planner, "my budget is only 1", initial)
     assert no_match.response_focus is not None
     assert no_match.response_focus.model_dump() == {"kind": "budget", "modes": []}
@@ -314,6 +443,91 @@ async def test_named_mode_is_first_and_drives_recommendation_when_estimable(
         "bus",
         "flight",
     }
+
+
+@pytest.mark.asyncio
+async def test_hyderabad_delhi_budget_followup_compares_refreshed_fare_and_trip_cost(
+    app: FastAPI, client: AsyncClient, settings: Settings,
+) -> None:
+    del client  # Run the app lifespan for the isolated Redis and DB fixtures.
+    configured = settings.model_copy(update={
+        "serpapi_enabled": True,
+        "google_serp_api_key": SecretStr("fixture-flight-key"),
+        "groq_api_key": SecretStr("fixture-intent-key"),
+    })
+    flights = Mock(spec=SerpApiFlightsProvider)
+    flights.search_one_way.return_value = FlightProviderResult(
+        amount=Decimal("9320"), observed_at=NOW, total_duration_minutes=140,
+    )
+    engine = PriceEngine(
+        configured, app.state.redis, app.state.db_session_factory, flights=flights,
+        now_provider=lambda: NOW,
+    )
+    planner = LangGraphTripPlanner(
+        configured, intent_model=ScenarioIntentModel(), price_engine=engine,
+        now_provider=lambda: NOW,
+    )
+    initial = await _run(planner, "mujhe hyderabad se delhi jana hai")
+    result = await _run(planner, "mera budget 5000 hai", initial)
+
+    assert result.requirements.destinations == initial.requirements.destinations == ["Delhi"]
+    assert result.requirements.start_date == initial.requirements.start_date
+    assert result.requirements.budget == Decimal("5000")
+    assert result.response_focus is not None and result.response_focus.kind == "budget"
+    assert "flight" not in result.response_focus.modes
+    assert "train" in result.response_focus.modes
+    rows = {row.mode: row for row in result.mode_comparison}
+    assert rows.keys() == {"flight", "train", "bus", "road"}
+    flight, train = rows["flight"], rows["train"]
+    assert flight.transport_price.amount == Decimal("9320")
+    assert flight.transport_price.status in {"live_search_result", "previous"}
+    assert flight.budget_fit is not None and flight.budget_fit.transport == "over_budget"
+    assert flight.budget_fit.trip == "over_budget"
+    assert flight.budget_fit.remaining_after_transport_min is None
+    assert train.transport_price.price_type == "estimate"
+    assert train.budget_fit is not None and train.budget_fit.transport == "within_budget"
+    assert train.transport_price.amount_max is not None
+    assert train.budget_fit.remaining_after_transport_min == Decimal("5000") - train.transport_price.amount_max
+    assert "₹5,000" in summarize_trip(result)
+    flights.search_one_way.assert_awaited_with(
+        departure_id="HYD", arrival_id="DEL", outbound_date=date(2026, 11, 3), adults=1,
+    )
+
+    lookup_planner = LangGraphTripPlanner(
+        configured,
+        intent_model=GroqIntentModel(configured, client=FixtureCompletion({
+            "lookup_kind": "transport", "origin": "Hyderabad", "destinations": ["Delhi"],
+        })),
+        price_engine=engine, now_provider=lambda: NOW,
+    )
+    with (
+        patch.object(engine, "_enrich_trains", wraps=engine._enrich_trains) as trains,
+        patch.object(engine, "_enrich_buses", wraps=engine._enrich_buses) as buses,
+    ):
+        fare = await _run(lookup_planner, "flight ka fare?", result)
+    assert fare.assistant_reply is not None and "₹9,320" in fare.assistant_reply
+    assert not fare.itinerary_days
+    trains.assert_not_awaited()
+    buses.assert_not_awaited()
+
+    historical = flight.transport_price.model_copy(update={
+        "amount": Decimal("4500"), "amount_min": Decimal("3500"),
+        "amount_max": Decimal("5500"), "price_type": "estimate", "status": "estimated",
+        "sample_count": 3,
+    })
+    unknown = historical.model_copy(update={
+        "amount": None, "amount_min": None, "amount_max": None, "sample_count": None,
+        "price_type": "unknown", "status": "unavailable",
+    })
+    comparison, unpriced = BudgetService.compare_modes([
+        flight.model_copy(update={"transport_price": historical}),
+        flight.model_copy(update={"transport_price": unknown, "total_price": unknown}),
+    ], Decimal("5000"))
+    assert comparison.budget_fit is not None
+    assert comparison.budget_fit.transport == "possibly_within_budget"
+    assert comparison.budget_fit.remaining_after_transport_min is None
+    assert unpriced.budget_fit is not None and unpriced.budget_fit.transport == "unknown"
+    assert unpriced.budget_fit.trip == "unknown"
 
 
 def test_llm_prompt_forbids_translation_and_notice_generation() -> None:

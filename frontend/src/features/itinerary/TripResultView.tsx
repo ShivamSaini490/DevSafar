@@ -139,14 +139,80 @@ function DrivingMapLink({ origin, destination, label }: { origin: string; destin
   )
 }
 
+function BudgetComparisonSection({ trip }: { trip: TripResponse }) {
+  const labels = labelsFor(tripLanguage(trip))
+  const { origin, destinations, start_date, end_date, travelers, budget } = trip.requirements
+  const modeLabels = { flight: 'Flight', train: 'Train', bus: 'Bus', road: labels.byRoad }
+  const hasComparison = trip.mode_comparison.some((row) => row.budget_fit)
+  return (
+    <Section title={labels.budgetComparison}>
+      <p className="font-semibold">{labels.yourBudget}: {formatMoney(budget)}</p>
+      <p className="mt-1 text-sm text-muted">
+        {[origin, ...destinations].filter(Boolean).join(' → ')} · {tripType(trip) === 'round_trip' ? labels.roundTrip : labels.oneWay} · {labels.travellers}: {travelers}
+        {start_date && ` · ${formatDate(start_date)}`}
+        {start_date && end_date && end_date !== start_date && ` – ${formatDate(end_date)}`}
+      </p>
+      {!hasComparison && <p className="mt-3 text-sm text-muted">{labels.budgetResultsUnavailable}</p>}
+      <ul className="mt-3 grid gap-3 sm:grid-cols-2">
+        {trip.mode_comparison.map((row) => {
+          const fit = row.budget_fit
+          if (!fit) return null
+          const quote = row.transport_price
+          const fare = quote.amount_min != null && quote.amount_max != null ? { ...quote, amount: null } : quote
+          return (
+            <li key={row.mode} className="rounded-xl bg-paper p-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <h4 className="font-semibold">{modeLabels[row.mode]}</h4>
+                {row.recommended && fit.trip === 'within_budget' && row.meets_deadline_estimate !== false && (
+                  <span className="rounded-full bg-mint px-2 py-0.5 text-xs text-teal-deep">{labels.recommended}</span>
+                )}
+              </div>
+              <dl className="mt-2 space-y-2">
+                <div>
+                  <dt className="text-muted">{labels.transportTotal} · {labels.budgetFit[fit.transport]}</dt>
+                  <dd><Price quote={fare} unavailable={labels.budgetFit.unknown} /></dd>
+                </div>
+                <div>
+                  <dt className="text-muted">{labels.estimatedTripTotal} · {labels.budgetFit[fit.trip]}</dt>
+                  <dd><PlainPrice quote={row.total_price} unavailable={labels.budgetFit.unknown} /></dd>
+                </div>
+                {fit.remaining_after_transport_min != null && fit.remaining_after_transport_max != null && (
+                  <div>
+                    <dt className="text-muted">{labels.leftAfterTransport}</dt>
+                    <dd>{formatPrice({ amount: null, amount_min: fit.remaining_after_transport_min, amount_max: fit.remaining_after_transport_max })}</dd>
+                  </div>
+                )}
+              </dl>
+              {quote.price_type !== 'unknown' && (
+                <p className="mt-2 text-xs text-muted">{labels.source}: {quote.provider || quote.source} · {labels.observed} {formatIndiaTime(quote.observed_at ?? quote.fetched_at)}</p>
+              )}
+              {row.mode === 'train' && quote.price_type === 'estimate' && <p className="mt-2 text-xs text-muted">{labels.trainFareCaveat}</p>}
+              {row.meets_deadline_estimate === false && <p className="mt-2 text-xs font-semibold">{labels.missesDeadline}</p>}
+            </li>
+          )
+        })}
+      </ul>
+      {hasComparison && <p className="mt-3 text-xs text-muted">{labels.budgetCostScope}</p>}
+    </Section>
+  )
+}
+
 function TransportModesSection({ trip }: { trip: TripResponse }) {
   const groups = orderedTransportGroups(trip)
   const labels = labelsFor(tripLanguage(trip))
   const hindi = tripLanguage(trip) === 'hinglish'
   const focus = trip.response_focus
-  const modes = focus ? DISPLAY_MODES.filter((mode) => focus.modes.includes(mode)) : DISPLAY_MODES
   const budgetFollowup = focus?.kind === 'budget'
-  const budgetCap = formatMoney(trip.requirements.budget)
+  const budgetRows = trip.mode_comparison.filter((row) => row.budget_fit)
+  const budgetModes = budgetRows.filter((row) =>
+    (row.budget_fit?.trip === 'within_budget' || row.budget_fit?.trip === 'possibly_within_budget')
+      && row.meets_deadline_estimate !== false
+      && (!trip.requirements.preferred_modes?.length || trip.requirements.preferred_modes.includes(row.mode)),
+  ).map((row) => row.mode)
+  const modes = focus
+    ? DISPLAY_MODES.filter((mode) => focus.modes.includes(mode))
+    : budgetRows.length ? DISPLAY_MODES.filter((mode) => budgetModes.includes(mode)) : DISPLAY_MODES
+  if (!modes.length) return null
   const modeLabels = { flight: 'Flight', train: 'Train', bus: 'Bus', road: labels.byRoad }
   const renderAlternative = (option: ConnectionAlternative) => {
     const fallbackShown = option.segments.some((segment) =>
@@ -188,20 +254,8 @@ function TransportModesSection({ trip }: { trip: TripResponse }) {
   }
   return (
     <Section title={labels.transportOptions}>
-      {budgetFollowup && (
-        modes.length ? (
-          <ul className="space-y-1 text-sm text-muted">
-            <li>{labels.yourBudget}: {budgetCap}</li>
-            {trip.mode_comparison.filter(({ mode }) => modes.includes(mode)).map(({ mode, total_price }) => (
-              <li key={mode}>{modeLabels[mode]} · {hindi ? 'Trip ka estimate' : 'Estimated trip cost'}: <PlainPrice quote={total_price} unavailable={labels.unavailable} /></li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-sm text-muted">{hindi ? `${budgetCap} ke andar koi matching trip estimate nahi mila.` : `No matching trip estimate was found within ${budgetCap}.`}</p>
-        )
-      )}
-      {!groups.length && modes.length > 0 && <p className="text-sm text-muted">{labels.noTransportOptions}</p>}
-      {modes.length > 0 && groups.map((group, index) => {
+      {!groups.length && <p className="text-sm text-muted">{labels.noTransportOptions}</p>}
+      {groups.map((group, index) => {
         const route = trip.connecting_routes?.find((item) =>
           item.origin === group.origin && item.destination === group.destination,
         )
@@ -209,7 +263,8 @@ function TransportModesSection({ trip }: { trip: TripResponse }) {
           <div key={group.key} className="mt-3 space-y-3">
             <h4 className="font-semibold">{labels.leg} {index + 1}: {group.origin} → {group.destination}</h4>
             {modes.map((mode) => {
-              const alternatives = budgetFollowup ? [] : mode === 'flight' ? route?.flights ?? [] : mode === 'train' ? route?.trains ?? [] : []
+              const hideUnpricedConnections = budgetFollowup || (!focus && budgetRows.length > 0)
+              const alternatives = hideUnpricedConnections ? [] : mode === 'flight' ? route?.flights ?? [] : mode === 'train' ? route?.trains ?? [] : []
               const localHub = mode === 'flight' ? route?.local_airport_code : mode === 'train' ? route?.local_station_code : null
               const direct: (TransportOption | RouteLeg)[] = [
                 ...group.options.filter((option) => option.mode === mode),
@@ -218,7 +273,8 @@ function TransportModesSection({ trip }: { trip: TripResponse }) {
               const directRows = alternatives.length && !localHub ? [] : direct
               const links = transportBookingLinks(trip, mode, group.origin, group.destination, null)
               const requested = trip.requirements.preferred_modes?.includes(mode)
-              const recommended = trip.mode_comparison.some((comparison) => comparison.mode === mode && comparison.recommended)
+              const recommended = trip.mode_comparison.some((comparison) => comparison.mode === mode && comparison.recommended
+                && (!comparison.budget_fit || comparison.budget_fit.trip === 'within_budget'))
               return (
                 <section key={mode} aria-label={modeLabels[mode]}>
                   <div className="flex flex-wrap items-center gap-2">
@@ -249,7 +305,7 @@ function TransportModesSection({ trip }: { trip: TripResponse }) {
                             )}
                             <p className="mt-1"><span className="text-muted">{labels.duration}:</span> {formatDurationRange(option.duration_minutes_min, option.duration_minutes_max, option.duration_minutes)}</p>
                             <p className="mt-1"><span className="text-muted">{labels.distance}:</span> {distance == null ? labels.notProvided : `${distance} km`}</p>
-                            <p className="mt-1"><span className="text-muted">{labels.price}:</span> <PlainPrice quote={option.price} unavailable={labels.unavailable} /></p>
+                            <p className="mt-1"><span className="text-muted">{labels.price}:</span> {budgetRows.length ? <Price quote={option.price} unavailable={labels.unavailable} /> : <PlainPrice quote={option.price} unavailable={labels.unavailable} />}</p>
                           </article>
                         )
                       })}
@@ -402,6 +458,7 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
   if (trip.response_focus) {
     return (
       <div className="mt-3 space-y-4" aria-label={labels.tripResult}>
+        {trip.response_focus.kind === 'budget' && <BudgetComparisonSection trip={trip} />}
         <TransportModesSection trip={trip} />
       </div>
     )
@@ -433,6 +490,7 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
         </dl>
       </Section>
 
+      {budget != null && trip.mode_comparison.some((row) => row.budget_fit) && <BudgetComparisonSection trip={trip} />}
       <TransportModesSection trip={trip} />
 
       {weather.length > 0 && (

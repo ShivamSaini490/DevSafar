@@ -13,12 +13,13 @@ from typing import Any, Protocol, cast
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from app.agents.prompts import (
     ATTRACTION_EXTRACTION_SYSTEM_PROMPT,
     INTENT_SYSTEM_PROMPT,
 )
+from app.agents.state import LookupKind
 from app.core.config import Settings
 from app.core.logging import redact_sensitive_data
 from app.core.rate_limiter import ExternalCallBudget
@@ -56,6 +57,12 @@ _TRIP_REQUIREMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
     "properties": {
         "assistant_reply": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "lookup_kind": {
+            "anyOf": [
+                {"type": "string", "enum": ["transport", "hotels", "weather", "attractions"]},
+                {"type": "null"},
+            ],
+        },
         "origin": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "destinations": {"type": "array", "items": {"type": "string"}},
         "start_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
@@ -96,6 +103,7 @@ _TRIP_REQUIREMENTS_OUTPUT_SCHEMA: dict[str, Any] = {
     },
     "required": [
         "assistant_reply",
+        "lookup_kind",
         "origin",
         "destinations",
         "start_date",
@@ -207,10 +215,16 @@ class ConversationalReply:
     text: str
 
 
+@dataclass(frozen=True, slots=True)
+class FocusedLookup:
+    kind: LookupKind
+    requirements: TripRequirements
+
+
 class IntentModel(Protocol):
     async def extract_requirements(
         self, *, user_prompt: str, previous_trip: TripResponse | None
-    ) -> TripRequirements | ConversationalReply: ...
+    ) -> TripRequirements | ConversationalReply | FocusedLookup: ...
 
 
 class AttractionExtractor(Protocol):
@@ -736,15 +750,19 @@ def _parse_requirements(
     *,
     current_date: date,
     user_prompt: str,
-) -> TripRequirements | ConversationalReply:
+) -> TripRequirements | ConversationalReply | FocusedLookup:
     if isinstance(result, TripRequirements):
         return result
     if isinstance(result, str):
         result = json.loads(result)
+    lookup_kind: LookupKind | None = None
     if isinstance(result, Mapping):
         payload = dict(result)
+        lookup = payload.pop("lookup_kind", None)
+        if lookup is not None:
+            lookup_kind = TypeAdapter(LookupKind).validate_python(lookup)
         reply = payload.pop("assistant_reply", None)
-        if isinstance(reply, str) and reply.strip():
+        if lookup_kind is None and isinstance(reply, str) and reply.strip():
             return ConversationalReply(reply.strip()[:1200])
         result = payload
     normalized = _normalize_requirement_payload(
@@ -752,7 +770,8 @@ def _parse_requirements(
         current_date=current_date,
         user_prompt=user_prompt,
     )
-    return TripRequirements.model_validate(normalized)
+    requirements = TripRequirements.model_validate(normalized)
+    return FocusedLookup(lookup_kind, requirements) if lookup_kind is not None else requirements
 
 
 def _validation_error_details(exc: ValidationError) -> list[dict[str, object]]:
@@ -787,7 +806,7 @@ class GroqIntentModel:
 
     async def extract_requirements(
         self, *, user_prompt: str, previous_trip: TripResponse | None
-    ) -> TripRequirements | ConversationalReply:
+    ) -> TripRequirements | ConversationalReply | FocusedLookup:
         if not self.settings.groq_configured:
             raise IntentModelFailure(
                 "Groq is not configured",

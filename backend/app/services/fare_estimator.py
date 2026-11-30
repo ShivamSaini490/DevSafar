@@ -110,6 +110,32 @@ class FareEstimator:
         airport = _airport_aliases().get(city.strip().casefold())
         return airport.code if airport is not None else None
 
+    def estimate_transport_lookup(
+        self, requirements: TripRequirements, legs: list[RouteLeg], *, fetched_at: datetime,
+    ) -> list[TransportOption]:
+        self._language = requirements.language
+        modes: list[EstimateMode] = requirements.preferred_modes or ["flight", "train", "bus", "road"]
+        dates = self.approximate_leg_dates(requirements, len(legs))
+        return [
+            self._estimate_leg(mode=mode, leg=leg, fetched_at=fetched_at).model_copy(
+                update={"travel_date": travel_date}
+            )
+            for mode in dict.fromkeys(modes)
+            for leg, travel_date in zip(legs, dates, strict=True)
+        ]
+
+    def estimate_hotel_lookup(
+        self, requirements: TripRequirements, *, fetched_at: datetime,
+    ) -> list[HotelOption]:
+        self._language = requirements.language
+        start, end = requirements.start_date, requirements.end_date
+        if start is None or end is None or end <= start:
+            return []
+        return self._hotel_options(
+            [_HotelStay(city, start, end) for city in requirements.destinations],
+            fetched_at=fetched_at,
+        )
+
     def build(
         self,
         *,
