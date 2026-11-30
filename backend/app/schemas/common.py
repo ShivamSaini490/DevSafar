@@ -160,7 +160,7 @@ class DataSource(StrictSchema):
 
 class BookingLink(StrictSchema):
     provider: str = Field(min_length=1, max_length=100)
-    mode: Literal["train", "bus", "flight", "hotel"]
+    mode: Literal["train", "bus", "flight", "road", "hotel"]
     label: str = Field(min_length=1, max_length=200)
     url: HttpUrl
     origin: str | None = Field(default=None, min_length=1, max_length=200)

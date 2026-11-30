@@ -44,18 +44,6 @@ class TripRepository:
             .limit(1)
         )
 
-    async def first_search_for_conversation(self, conversation_id: UUID) -> Trip | None:
-        return await self.session.scalar(
-            select(Trip)
-            .where(
-                Trip.conversation_id == conversation_id,
-                Trip.status.in_(("completed", "needs_clarification")),
-                Trip.requirements["destinations"][0].astext.is_not(None),
-            )
-            .order_by(Trip.created_at.asc(), Trip.id.asc())
-            .limit(1)
-        )
-
     async def get_owned_active(
         self, *, trip_id: UUID, owner_id: UUID, now: datetime
     ) -> Trip | None:

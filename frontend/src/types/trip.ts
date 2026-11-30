@@ -329,7 +329,7 @@ export interface DestinationTip {
 
 export interface BookingLink {
   provider: string
-  mode: 'train' | 'bus' | 'flight' | 'hotel'
+  mode: 'train' | 'bus' | 'flight' | 'road' | 'hotel'
   label: string
   url: string
   origin: string | null

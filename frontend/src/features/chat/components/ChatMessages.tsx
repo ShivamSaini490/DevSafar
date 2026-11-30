@@ -3,7 +3,7 @@ import { AlertTriangle } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import type { PlannerMessage, TripSummary } from '../../../types/chat.ts'
-import { TripResultView } from '../../itinerary/TripResultView.tsx'
+import { FocusedTransportActions, TripResultView } from '../../itinerary/TripResultView.tsx'
 
 function tripStatusLabel(trip: TripSummary): string {
   if (trip.status === 'needs_clarification') return 'Needs a detail from you'
@@ -18,7 +18,8 @@ function Message({ message, onFillFollowup }: { message: PlannerMessage; onFillF
     return <p className="ml-10 self-end whitespace-pre-wrap rounded-2xl rounded-br-md bg-teal px-4 py-2.5 text-white">{message.content}</p>
   }
 
-  const trip = message.trip?.assistant_reply ? null : message.trip
+  const lookup = message.trip?.assistant_reply ? message.trip : undefined
+  const trip = lookup ? undefined : message.trip
   return (
     <div className="mr-6 flex flex-col gap-2">
       <p className="whitespace-pre-wrap rounded-2xl rounded-bl-md bg-paper px-4 py-2.5 text-ink-soft">{message.content}</p>
@@ -34,6 +35,7 @@ function Message({ message, onFillFollowup }: { message: PlannerMessage; onFillF
         </>
       )}
       {trip && <TripResultView trip={trip} onFillFollowup={onFillFollowup} />}
+      {lookup && <FocusedTransportActions trip={lookup} />}
     </div>
   )
 }

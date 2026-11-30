@@ -5,6 +5,7 @@ import secrets
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,8 +16,8 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.graph import TripPlanningFailure
-from app.agents.llm import GroqIntentModel
+from app.agents.graph import LangGraphTripPlanner, TripPlanningFailure
+from app.agents.llm import GroqIntentModel, IntentModel
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.core.rate_limiter import (
@@ -25,11 +26,14 @@ from app.core.rate_limiter import (
 )
 from app.core.security import utc_now
 from app.db.session import create_redis_client
+from app.integrations.base import ProviderBundle
 from app.models.conversation import Conversation
 from app.models.itinerary import Itinerary
 from app.models.message import Message
 from app.models.trip import Trip
+from app.rag.retriever import RetrievalResult
 from app.services.planning_service import PlanningStreamStore
+from app.services.price_engine import PriceEngine
 
 
 def _csrf_headers(client: AsyncClient) -> dict[str, str]:
@@ -73,6 +77,105 @@ def _sse_events(text: str) -> list[tuple[str | None, dict[str, Any]]]:
         if data is not None:
             events.append((event_id, json.loads(data)))
     return events
+
+
+class FlightClarificationModel:
+    async def ainvoke(self, messages: list[Any]) -> dict[str, Any]:
+        payload = json.loads(messages[-1].content.split("\n", 1)[1])
+        if payload["user_prompt"] == "mujhe flight batao":
+            return {"lookup_kind": "transport"}
+        assert payload["user_prompt"] == "delhi se hyderabad"
+        assert payload["pending_lookup"]["requirements"]["preferred_modes"] == ["flight"]
+        # Deliberately return an itinerary-shaped result for the route-only reply.
+        return {"lookup_kind": None, "origin": "Delhi", "destinations": ["Hyderabad"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["saved", "temporary"])
+@pytest.mark.parametrize("async_mode", [False, True])
+async def test_flight_clarification_keeps_lookup_scope_across_turns(
+    app: FastAPI, client: AsyncClient, db_session: AsyncSession, settings: Settings,
+    valid_signup: dict[str, str], mode: str, async_mode: bool,
+) -> None:
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("intent-test-key")})
+    providers = Mock(side_effect=AssertionError("Full research must not run"))
+    prices = Mock(spec=PriceEngine)
+    prices.lookup_transport.side_effect = lambda **args: args["options"]
+    now = datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
+    app.state.trip_planner = LangGraphTripPlanner(
+        configured, intent_model=GroqIntentModel(configured, client=FlightClarificationModel()),
+        provider_factory=providers, price_engine=prices, now_provider=lambda: now,
+    )
+    headers = {}
+    session_id = secrets.token_urlsafe(32)
+    token = None
+    if mode == "saved":
+        await _signup_login(client, valid_signup)
+        conversation_id = await _conversation(client)
+        url = f"/api/v1/conversations/{conversation_id}/messages"
+        headers = _csrf_headers(client)
+    else:
+        url = "/api/v1/chat/temporary"
+    if async_mode:
+        url += "?async=true"
+
+    async def send(prompt: str) -> dict[str, Any]:
+        nonlocal token
+        payload = {"content": prompt}
+        if mode == "temporary":
+            payload["temp_session_id"] = session_id
+            if token is not None:
+                payload["temp_token"] = token
+        response = await client.post(url, json=payload, headers=headers)
+        assert response.status_code == (202 if async_mode else 201 if mode == "saved" else 200)
+        body = response.json()
+        token = body.get("temp_token") or token
+        if not async_mode:
+            return body["trip"]
+        params = {"temp_session_id": session_id, "temp_token": token} if mode == "temporary" else {}
+        stream = await client.get(body["events_url"], params=params)
+        assert stream.status_code == 200
+        events = [event for _, event in _sse_events(stream.text)]
+        assert all(event.get("stage") in {None, "intent", "research"} for event in events)
+        assert events[-1]["event"] == "completed"
+        return events[-1]["trip"]
+
+    initial = await send("mujhe flight batao")
+    assert initial["assistant_reply"] and "pending_lookup" not in initial
+    assert not initial["booking_links"]
+    route = await send("delhi se hyderabad")
+    assert "kis date" in route["assistant_reply"]
+    assert route["itinerary_days"] == []
+    assert not route["booking_links"]
+    prices.lookup_transport.assert_not_awaited()
+    if mode == "saved":
+        assert (await client.get(f"/api/v1/conversations/{conversation_id}")).json()["title"] == "New trip"
+    fares = await send("kal")
+    assert "Flight · Delhi → Hyderabad" in fares["assistant_reply"]
+    assert fares["itinerary_days"] == []
+    assert {link["mode"] for link in fares["booking_links"]} == {"flight"}
+    prices.lookup_transport.assert_awaited_once()
+    options = prices.lookup_transport.await_args.kwargs["options"]
+    assert [option.mode for option in options] == ["flight"]
+    assert options[0].travel_date.isoformat() == "2026-12-01"
+    providers.assert_not_called()
+    assert await db_session.scalar(select(func.count(Trip.id))) == 0
+    assert await db_session.scalar(select(func.count(Itinerary.id))) == 0
+    if mode == "temporary":
+        assert await db_session.scalar(select(func.count(Message.id))) == 0
+    else:
+        assert (await client.get(f"/api/v1/conversations/{conversation_id}")).json()["title"] == (
+            "Delhi → Hyderabad"
+        )
+        assert (await client.get("/api/v1/conversations")).json()[0]["title"] == "Delhi → Hyderabad"
+        history = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
+        assert history.status_code == 200
+        assert history.json()[-1]["trip"]["booking_links"] == fares["booking_links"]
+        pending_rows = (await db_session.scalars(
+            select(Message.pending_lookup).where(Message.role == "assistant")
+            .order_by(Message.created_at, Message.id)
+        )).all()
+        assert [row is not None for row in pending_rows] == [True, True, False]
 
 
 @pytest.mark.asyncio
@@ -184,6 +287,55 @@ async def test_saved_async_stream_stages_resume_and_persists_result(
     history = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
     assert history.status_code == 200
     assert history.json()[-1]["trip"]["trip_id"] == body["trip_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing_routes", [False, True])
+async def test_research_stream_displays_route_limits_only_for_missing_routes(
+    app: FastAPI, client: AsyncClient, valid_signup: dict[str, str], settings: Settings,
+    fake_intent_model: IntentModel, missing_routes: bool,
+) -> None:
+    places = Mock(
+        attractions=AsyncMock(return_value=[]), degradation_reason="quota_exhausted",
+        degradation_warnings=[],
+    )
+    rag = Mock(retrieve=AsyncMock(return_value=RetrievalResult([], True, "timeout")))
+
+    def providers(fetched_at: datetime) -> ProviderBundle:
+        bundle = ProviderBundle.stubs(fetched_at).with_places(places, source_name="tavily")
+        if missing_routes:
+            return bundle.with_maps(Mock(route_legs=AsyncMock(return_value=[])), source_name="osrm")
+        return bundle
+
+    app.state.trip_planner = LangGraphTripPlanner(
+        settings.model_copy(update={"rag_enabled": True}), intent_model=fake_intent_model,
+        provider_factory=providers, rag_retriever=rag,
+        now_provider=lambda: datetime(2026, 10, 29, 8, 0, tzinfo=UTC),
+    )
+    await _signup_login(client, valid_signup)
+    conversation_id = await _conversation(client)
+    started = await client.post(
+        f"/api/v1/conversations/{conversation_id}/messages?async=true",
+        json={"content": "Plan my trip"}, headers=_csrf_headers(client),
+    )
+    assert started.status_code == 202
+
+    stream = await client.get(started.json()["events_url"])
+    assert stream.status_code == 200
+    events = [event for _, event in _sse_events(stream.text)]
+    research = [event["status"] for event in events if event.get("stage") == "research"]
+    assert research == ["started", "degraded" if missing_routes else "completed"]
+    assert events[-1]["event"] == "completed"
+
+    trip = await client.get(f"/api/v1/trips/{started.json()['trip_id']}")
+    assert trip.status_code == 200
+    sources = {source["name"]: source for source in trip.json()["data_sources"]}
+    assert sources["tavily"]["reason"] == "quota_exhausted"
+    assert sources["tavily"]["status"] == "degraded"
+    assert sources["rag"]["reason"] == "timeout"
+    assert sources["rag"]["status"] == "degraded"
+    if missing_routes:
+        assert sources["osrm"]["status"] == "degraded"
 
 
 @pytest.mark.asyncio

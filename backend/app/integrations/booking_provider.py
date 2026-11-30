@@ -27,6 +27,9 @@ TRANSPORT_SEARCH_PAGES = (
     ("AbhiBus", "bus", "https://www.abhibus.com/"),
     ("redBus", "bus", "https://www.redbus.in/"),
 )
+ROAD_SEARCH_PAGES = (
+    ("MakeMyTrip Cabs", "road", "https://www.makemytrip.com/car-rental/"),
+)
 HOTEL_SEARCH_PAGES = (
     ("Goibibo", "https://www.goibibo.com/hotels/"),
     ("OYO", "https://www.oyorooms.com/"),
@@ -42,6 +45,8 @@ class BookingProvider(Protocol):
         requirements: TripRequirements,
         route_legs: list[RouteLeg],
         hotels: list[HotelOption],
+        *,
+        focused_transport: bool = False,
     ) -> list[BookingLink]: ...
 
 
@@ -56,12 +61,18 @@ class OfficialSearchPageBookingProvider:
         requirements: TripRequirements,
         route_legs: list[RouteLeg],
         hotels: list[HotelOption],
+        *,
+        focused_transport: bool = False,
     ) -> list[BookingLink]:
         links: list[BookingLink] = []
         booking_notice = message("booking.opening_provider", requirements.language)
         flight_notice = (
             f"{booking_notice} "
             f"{message('booking.flight_caveat', requirements.language)}"
+        )
+        search_pages = (
+            (*TRANSPORT_SEARCH_PAGES, *ROAD_SEARCH_PAGES)
+            if focused_transport else TRANSPORT_SEARCH_PAGES
         )
         for leg_index, leg in enumerate(route_legs):
             travel_date = (
@@ -83,9 +94,12 @@ class OfficialSearchPageBookingProvider:
                     leg_index=leg_index,
                     note=(flight_notice if mode == "flight" else booking_notice),
                 )
-                for provider, mode, url in TRANSPORT_SEARCH_PAGES
-                if urlsplit(url).hostname in self.allowed_hosts
+                for provider, mode, url in search_pages
+                if (not focused_transport or leg.mode == mode)
+                and urlsplit(url).hostname in self.allowed_hosts
             )
+        if focused_transport:
+            return links
         stays: list[tuple[str, date, date | None, int | None]] = []
         seen_stays: set[tuple[str, date, date]] = set()
         for hotel_index, hotel in enumerate(hotels):

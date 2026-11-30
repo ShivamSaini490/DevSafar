@@ -26,7 +26,6 @@ function dependencies(options: {
       get: options.getError
         ? vi.fn().mockRejectedValue(options.getError)
         : vi.fn().mockResolvedValue(currentConversation),
-      create: vi.fn().mockResolvedValue(currentConversation),
     },
     messages: {
       list: vi.fn().mockResolvedValue(history),
@@ -35,6 +34,16 @@ function dependencies(options: {
 }
 
 describe('loadInitialSavedChat', () => {
+  it('opens a fresh draft after login while keeping old chats in the sidebar', async () => {
+    const api = dependencies()
+
+    const result = await loadInitialSavedChat(undefined, api)
+
+    expect(result).toEqual({ conversations: [currentConversation], active: null, messages: [] })
+    expect(api.conversations.get).not.toHaveBeenCalled()
+    expect(api.messages.list).not.toHaveBeenCalled()
+  })
+
   it('falls back to an owned conversation when a route points to an expired chat', async () => {
     const api = dependencies({
       getError: new ApiError(404, 'conversation_not_found', 'Conversation not found.'),
@@ -47,7 +56,7 @@ describe('loadInitialSavedChat', () => {
     expect(api.messages.list).toHaveBeenCalledWith(currentConversation.id, 50, 0)
   })
 
-  it('creates a conversation when the stale route owner has no active chats', async () => {
+  it('opens a blank draft when the stale route owner has no active chats', async () => {
     const api = dependencies({
       conversations: [],
       getError: new ApiError(404, 'conversation_not_found', 'Conversation not found.'),
@@ -55,8 +64,8 @@ describe('loadInitialSavedChat', () => {
 
     const result = await loadInitialSavedChat('expired-conversation', api)
 
-    expect(result.conversations).toEqual([currentConversation])
-    expect(api.conversations.create).toHaveBeenCalledOnce()
+    expect(result).toEqual({ conversations: [], active: null, messages: [] })
+    expect(api.messages.list).not.toHaveBeenCalled()
   })
 
   it('does not hide network, authentication, or unexpected API failures', async () => {

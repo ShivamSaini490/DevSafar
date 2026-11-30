@@ -28,6 +28,7 @@ TripTypeReason = Literal[
 TravelMode = Literal["train", "flight", "bus", "road"]
 TravelPriority = Literal["cheapest", "fastest"]
 TripFocusKind = Literal["budget", "mode"]
+LookupKind = Literal["transport", "hotels", "weather", "attractions"]
 BudgetFit = Literal["within_budget", "possibly_within_budget", "over_budget", "unknown"]
 
 
@@ -112,6 +113,11 @@ class TripRequirements(StrictSchema):
         return value
 
 
+class FocusedLookup(StrictSchema):
+    kind: LookupKind
+    requirements: TripRequirements
+
+
 class DestinationTip(StrictSchema):
     title: str = Field(min_length=1, max_length=200)
     snippet: str = Field(min_length=1, max_length=300)
@@ -190,6 +196,7 @@ class TripResponse(StrictSchema):
     assistant_reply: str | None = Field(
         default=None, min_length=1, max_length=1200, exclude_if=lambda value: value is None
     )
+    pending_lookup: FocusedLookup | None = Field(default=None, exclude=True)
     response_focus: TripResponseFocus | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

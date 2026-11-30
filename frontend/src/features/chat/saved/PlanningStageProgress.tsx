@@ -13,7 +13,7 @@ const STATUS_LABEL: Record<ProgressStatus, string> = {
   pending: 'Waiting',
   started: 'In progress',
   completed: 'Completed',
-  degraded: 'Partial data',
+  degraded: 'Route data limited',
 }
 
 function hasFinished(status: ProgressStatus) {
@@ -72,6 +72,11 @@ export function PlanningStageProgress({ progress }: { progress: PlanningProgress
       <p className="mt-3 border-t border-line px-1 pt-2.5 text-xs text-muted">
         {active?.detail ?? (next ? 'Getting the next step ready…' : 'Opening your reply…')}
       </p>
+      {progress.research === 'degraded' && (
+        <p className="mt-1 px-1 text-xs text-muted">
+          Some route details are unavailable. The planner will use estimates where possible.
+        </p>
+      )}
     </div>
   )
 }

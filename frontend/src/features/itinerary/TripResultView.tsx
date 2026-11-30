@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { MapPinned } from 'lucide-react'
+import { BusFront, CarFront, MapPinned, Plane, TrainFront } from 'lucide-react'
 import type {
   BookingLink,
   BudgetCategory,
@@ -98,7 +98,11 @@ function providerFavicon(url: string): string | null {
   }
 }
 
-function BookingButtons({ links, trip }: { links: BookingLink[]; trip: TripResponse }) {
+function BookingButtons({ links, trip, useSearchLabels = false }: {
+  links: BookingLink[]
+  trip: TripResponse
+  useSearchLabels?: boolean
+}) {
   const labels = labelsFor(tripLanguage(trip))
   if (links.length === 0) return <span className="text-muted">{labels.unavailable}</span>
   const unique = [...new Map(links.map((link) => [link.url, link])).values()]
@@ -114,7 +118,7 @@ function BookingButtons({ links, trip }: { links: BookingLink[]; trip: TripRespo
             href={safe}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label={`${labels.bookNow}: ${link.provider}`}
+            aria-label={useSearchLabels ? link.label : `${labels.bookNow}: ${link.provider}`}
             className="inline-flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2 font-medium text-teal hover:border-teal"
           >
             <span className="relative grid size-7 shrink-0 place-items-center overflow-hidden rounded-lg bg-mint text-xs font-bold text-teal-deep">
@@ -136,6 +140,35 @@ function DrivingMapLink({ origin, destination, label }: { origin: string; destin
       <MapPinned className="size-5 shrink-0" aria-hidden="true" />
       <span>{label}<span className="block text-xs text-muted">{origin} → {destination}</span></span>
     </a>
+  )
+}
+
+const transportIcons = { flight: Plane, train: TrainFront, bus: BusFront, road: CarFront }
+
+export function FocusedTransportActions({ trip }: { trip: TripResponse }) {
+  const labels = labelsFor(tripLanguage(trip))
+  const modeNames = { flight: 'Flight', train: 'Train', bus: 'Bus', road: labels.byRoad }
+  const actions = trip.route_legs.flatMap((leg) => {
+    if (leg.mode === 'unknown') return []
+    const links = transportBookingLinks(trip, leg.mode, leg.origin, leg.destination, leg.travel_date ?? null)
+    if (!links.length && leg.mode !== 'road') return []
+    return [{ leg, links, Icon: transportIcons[leg.mode], label: modeNames[leg.mode] }]
+  })
+  if (!actions.length) return null
+
+  return (
+    <section aria-label={labels.transportOptions} className="space-y-3 rounded-xl border border-line bg-white p-3 text-sm">
+      {actions.map(({ leg, links, Icon, label }) => (
+        <div key={JSON.stringify([leg.mode, leg.origin, leg.destination, leg.travel_date])}>
+          <p className="flex flex-wrap items-center gap-2 font-semibold">
+            <Icon className="size-4 text-teal" aria-hidden="true" />
+            <span>{label} · {leg.origin} → {leg.destination}{leg.travel_date && ` · ${formatDate(leg.travel_date)}`}</span>
+          </p>
+          {links.length > 0 && <div className="mt-2"><BookingButtons links={links} trip={trip} useSearchLabels /></div>}
+          {leg.mode === 'road' && <DrivingMapLink origin={leg.origin} destination={leg.destination} label={labels.openDrivingMap} />}
+        </div>
+      ))}
+    </section>
   )
 }
 

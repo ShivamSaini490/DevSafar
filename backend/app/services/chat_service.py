@@ -6,14 +6,12 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import TripPlanner
-from app.core.constants import DEFAULT_CONVERSATION_TITLE
 from app.core.security import utc_now
 from app.i18n.messages import message
-from app.models.conversation import Conversation
 from app.models.message import Message
 from app.repositories.message_repository import MessageRepository
 from app.schemas.message import MessageResponse
-from app.schemas.trip import TripRequirements, TripResponse
+from app.schemas.trip import FocusedLookup, TripResponse
 from app.services.conversation_service import ConversationService
 from app.services.trip_service import TripService
 
@@ -29,6 +27,7 @@ class SavedChatTurn:
 class AsyncSavedTurn:
     user_message: Message
     previous_trip: TripResponse | None
+    pending_lookup: FocusedLookup | None
 
 
 def summarize_trip(response: TripResponse) -> str:
@@ -183,22 +182,6 @@ def _format_inr(value: Decimal) -> str:
     return f"{value:,.2f}"
 
 
-def _search_title(requirements: TripRequirements) -> str | None:
-    def place_label(place: str) -> str:
-        cleaned = " ".join(place.split())
-        if not any(character.isalpha() for character in cleaned):
-            return ""
-        return cleaned.title() if cleaned.islower() else cleaned
-
-    destinations = [place_label(item) for item in requirements.destinations]
-    route = " → ".join(item for item in destinations if item)
-    if not route:
-        return None
-    origin = place_label(requirements.origin or "")
-    title = f"{origin} → {route}" if origin else f"Trip to {route}"
-    return title if len(title) <= 80 else f"{title[:79].rstrip()}…"
-
-
 class ChatService:
     def __init__(self, db: AsyncSession, planner: TripPlanner | None = None) -> None:
         self.db = db
@@ -207,17 +190,29 @@ class ChatService:
         self.messages = MessageRepository(db)
         self.trips = TripService(db)
 
-    async def _set_first_search_title(
-        self, conversation: Conversation, trip: TripResponse
-    ) -> None:
-        if conversation.title != DEFAULT_CONVERSATION_TITLE:
-            return
-        first_search = await self.trips.first_search_requirements(conversation.id)
-        title = _search_title(first_search) if first_search is not None else None
-        if title is None and trip.assistant_reply is None and trip.status != "failed":
-            title = _search_title(trip.requirements)
-        if title:
-            conversation.title = title
+    async def _pending_lookup(self, conversation_id: UUID) -> FocusedLookup | None:
+        payload = await self.messages.latest_assistant_lookup(conversation_id)
+        if payload is None:
+            return None
+        try:
+            return FocusedLookup.model_validate(payload)
+        except ValidationError:
+            return None
+
+    async def _create_assistant_message(self, conversation_id: UUID, trip: TripResponse) -> Message:
+        return await self.messages.create(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=summarize_trip(trip),
+            created_at=utc_now(),
+            pending_lookup=trip.pending_lookup.model_dump(mode="json") if trip.pending_lookup else None,
+            lookup_response=(
+                trip.model_dump(mode="json")
+                if trip.status == "completed" and trip.assistant_reply is not None
+                and trip.pending_lookup is None and trip.requirements.destinations
+                else None
+            ),
+        )
 
     async def append_turn(
         self, *, conversation_id: UUID, owner_id: UUID, content: str
@@ -229,12 +224,14 @@ class ChatService:
             owner_id=owner_id,
         )
         previous_trip = await self.trips.latest_response(conversation_id)
+        pending_lookup = await self._pending_lookup(conversation_id)
         await self.db.rollback()
         trip = await self.planner.run(
             conversation_id=conversation_id,
             user_prompt=content,
             previous_trip=previous_trip,
             chat_mode="saved",
+            pending_lookup=pending_lookup,
         )
         conversation = await self.conversation_service.get_required(
             conversation_id=conversation_id,
@@ -247,14 +244,9 @@ class ChatService:
             content=content,
             created_at=utc_now(),
         )
-        assistant_message = await self.messages.create(
-            conversation_id=conversation.id,
-            role="assistant",
-            content=summarize_trip(trip),
-            created_at=utc_now(),
-        )
-        await self._set_first_search_title(conversation, trip)
+        assistant_message = await self._create_assistant_message(conversation.id, trip)
         await self.trips.persist(conversation_id=conversation.id, response=trip)
+        await self.conversation_service.set_first_search_title(conversation)
         await self.db.commit()
         await self.db.refresh(user_message)
         await self.db.refresh(assistant_message)
@@ -272,6 +264,7 @@ class ChatService:
             owner_id=owner_id,
         )
         previous_trip = await self.trips.latest_response(conversation_id)
+        pending_lookup = await self._pending_lookup(conversation_id)
         await self.db.rollback()
         conversation = await self.conversation_service.get_required(
             conversation_id=conversation_id,
@@ -286,7 +279,9 @@ class ChatService:
         )
         await self.db.commit()
         await self.db.refresh(user_message)
-        return AsyncSavedTurn(user_message=user_message, previous_trip=previous_trip)
+        return AsyncSavedTurn(
+            user_message=user_message, previous_trip=previous_trip, pending_lookup=pending_lookup,
+        )
 
     async def complete_async_turn(
         self,
@@ -300,14 +295,9 @@ class ChatService:
             owner_id=owner_id,
             for_update=True,
         )
-        assistant_message = await self.messages.create(
-            conversation_id=conversation.id,
-            role="assistant",
-            content=summarize_trip(trip),
-            created_at=utc_now(),
-        )
-        await self._set_first_search_title(conversation, trip)
+        assistant_message = await self._create_assistant_message(conversation.id, trip)
         await self.trips.persist(conversation_id=conversation.id, response=trip)
+        await self.conversation_service.set_first_search_title(conversation)
         await self.db.commit()
         await self.db.refresh(assistant_message)
         return assistant_message
@@ -334,6 +324,8 @@ class ChatService:
         messages = []
         for row, payload in rows:
             reply = MessageResponse.model_validate(row)
+            if row.lookup_response is not None:
+                payload = row.lookup_response
             if payload is not None:
                 try:
                     trip = TripResponse.model_validate(payload)

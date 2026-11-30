@@ -14,26 +14,40 @@ import { SavedChatSidebar } from './SavedChatSidebar.tsx'
 
 export function SavedChatPage({ routeConversationId }: { routeConversationId?: string }) {
   const navigate = useNavigate()
-  const { user, logout } = useAuth()
+  const { user, isCheckingSession, logout } = useAuth()
   const {
     conversations,
     activeConversation,
     messages,
     progress,
-    isLoading,
+    isLoading: isLoadingChat,
     isSending,
     error,
     needsSignIn,
-    createConversation,
+    startNewChat,
     deleteConversation,
     clearAllConversations,
     send,
-  } = useSavedChat(routeConversationId)
+  } = useSavedChat(routeConversationId, user?.id)
   const [draft, setDraft] = useState('')
   const [showProfile, setShowProfile] = useState(false)
   const [isClearing, setIsClearing] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const isEmpty = messages.length === 0 && !error && !isSending
+  const isLoading = isCheckingSession || isLoadingChat
+
+  function newChat() {
+    setDraft('')
+    startNewChat()
+    if (routeConversationId) navigate('/chat')
+  }
+
+  async function submitMessage(text: string) {
+    const conversationId = await send(text)
+    if (conversationId && conversationId !== routeConversationId) {
+      navigate(`/chat/${conversationId}`, { replace: true })
+    }
+  }
 
   function fillComposer(prompt: string) {
     setDraft(prompt)
@@ -45,6 +59,7 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
     setIsClearing(true)
     try {
       await clearAllConversations()
+      setDraft('')
       navigate('/chat', { replace: true })
     } catch {
       // The chat hook already exposes a user-facing error in the page.
@@ -82,13 +97,16 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
           <SavedChatSidebar
             conversations={conversations}
             activeConversationId={activeConversation?.id ?? null}
-            onCreate={() => void createConversation()}
+            onCreate={newChat}
             onDelete={(conversationId) => void deleteConversation(conversationId)}
-            onSelect={(conversationId) => navigate(`/chat/${conversationId}`)}
+            onSelect={(conversationId) => {
+              setDraft('')
+              navigate(`/chat/${conversationId}`)
+            }}
           />
           <section className={`flex min-w-0 flex-col rounded-3xl bg-white px-1 sm:px-4 ${isEmpty ? 'min-h-[32rem] justify-center' : ''}`}>
             <div className="mx-auto w-full max-w-4xl">
-              {needsSignIn && (
+              {needsSignIn && !isCheckingSession && (
                 <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
                   Sign in to open saved chats. <Link to="/login" className="font-medium text-teal hover:underline">Sign in</Link>
                 </p>
@@ -118,8 +136,8 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
             <ChatInput
               value={draft}
               onChange={setDraft}
-              onSubmit={(text) => void send(text)}
-              disabled={isLoading || isSending || !activeConversation}
+              onSubmit={(text) => void submitMessage(text)}
+              disabled={isLoading || isSending || !user || needsSignIn}
               inputRef={inputRef}
             />
           </div>

@@ -11,9 +11,20 @@ from app.i18n.messages import message
 from app.integrations.base import ProviderBundle, provider_sources
 from app.rag.retriever import DestinationKnowledgeRetriever, RetrievalResult
 from app.schemas.common import DataSource, DataSourceReason
+from app.schemas.transport import RouteLeg
 from app.schemas.trip import DestinationTip, canonical_place_name_for_comparison
 
 logger = logging.getLogger(__name__)
+
+
+def _mark_missing_route_data(sources: list[DataSource], legs: list[RouteLeg]) -> list[DataSource]:
+    if legs and all(leg.duration_minutes is not None for leg in legs):
+        return sources
+    return [
+        source.model_copy(update={"status": "degraded", "reason": "provider_error"})
+        if source.name in {"osrm", "osrm+fuel_formula"} else source
+        for source in sources
+    ]
 
 
 def build_research_node(
@@ -31,14 +42,15 @@ def build_research_node(
         if state.get("response_focus") is not None:
             route_legs = await providers.maps.route_legs(requirements)
             previous = state["previous_trip"]
+            sources = [
+                source for source in provider_sources(providers, fetched_at)
+                if source.name == providers.maps_source_name
+            ]
             return {
                 "route_options": route_legs,
                 "attractions": previous.attractions if previous else [],
                 "destination_knowledge": previous.destination_tips if previous else [],
-                "provider_sources": [
-                    source for source in provider_sources(providers, fetched_at)
-                    if source.name == providers.maps_source_name
-                ],
+                "provider_sources": _mark_missing_route_data(sources, route_legs),
             }
         route_legs, transport, hotels, attractions, rag_results = await asyncio.gather(
             providers.maps.route_legs(requirements),
@@ -69,19 +81,9 @@ def build_research_node(
             else warning
             for warning in raw_provider_warnings
         ]
-        sources = provider_sources(
-            providers,
-            fetched_at,
-            attractions=attractions,
+        sources = _mark_missing_route_data(
+            provider_sources(providers, fetched_at, attractions=attractions), route_legs,
         )
-        if providers.maps_source_name == "osrm" and (
-            not route_legs or any(leg.duration_minutes is None for leg in route_legs)
-        ):
-            sources = [
-                source.model_copy(update={"status": "degraded", "reason": "provider_error"})
-                if source.name in {"osrm", "osrm+fuel_formula"} else source
-                for source in sources
-            ]
         destination_tips: list[DestinationTip] = []
         rag_queries = 0
         if settings.rag_enabled:

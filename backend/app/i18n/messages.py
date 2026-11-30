@@ -50,9 +50,13 @@ MESSAGES: dict[str, dict[Language, str]] = {
         "en": "Which city should I check?",
         "hinglish": "Kaunsi city check karun?",
     },
+    "lookup.route": {
+        "en": "Which city are you leaving from, and where are you going?",
+        "hinglish": "Aap kahaan se kahaan jana chahte hain?",
+    },
     "lookup.transport_date": {
-        "en": "Share your route and travel date so I can check the right fares and schedules.",
-        "hinglish": "Route aur travel date bataiye, taaki main sahi fares aur timings check kar sakun.",
+        "en": "What is your travel date?",
+        "hinglish": "Aap kis date ko jana chahte hain?",
     },
     "lookup.return_date": {
         "en": "Share the route and both dates for the round-trip search.",

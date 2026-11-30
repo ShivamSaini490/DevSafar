@@ -22,16 +22,28 @@ class MessageRepository:
         role: str,
         content: str,
         created_at: datetime,
+        pending_lookup: dict[str, Any] | None = None,
+        lookup_response: dict[str, Any] | None = None,
     ) -> Message:
         message = Message(
             conversation_id=conversation_id,
             role=role,
             content=content,
             created_at=created_at,
+            pending_lookup=pending_lookup,
+            lookup_response=lookup_response,
         )
         self.session.add(message)
         await self.session.flush()
         return message
+
+    async def latest_assistant_lookup(self, conversation_id: UUID) -> dict[str, Any] | None:
+        return await self.session.scalar(
+            select(Message.pending_lookup)
+            .where(Message.conversation_id == conversation_id, Message.role == "assistant")
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(1)
+        )
 
     async def list_for_owned_active_conversation(
         self,

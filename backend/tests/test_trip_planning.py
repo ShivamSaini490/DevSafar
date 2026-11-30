@@ -275,27 +275,43 @@ async def test_saved_chat_jaipur_budget_then_train_followups(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("first_is_lookup", [False, True])
 async def test_first_search_names_saved_chat_once_and_restores_legacy_title(
     app: FastAPI, client: AsyncClient, settings: Settings, valid_signup: dict[str, str],
+    db_session: AsyncSession, first_is_lookup: bool,
 ) -> None:
+    first_search: dict[str, Any] = {
+        "origin": "hyderabad", "destinations": ["delhi"], "start_date": "03/11/2026",
+    }
+    if first_is_lookup:
+        first_search.update(lookup_kind="transport", preferred_modes=["train"])
     completions = FakeIntentCompletionClient(
-        {"origin": "hyderabad", "destinations": ["delhi"], "start_date": "03/11/2026"},
+        first_search,
         {"origin": "hyderabad", "destinations": ["goa"], "start_date": "04/11/2026"},
     )
     _install_groq_intent_model(app, settings, completions, api_key="placeholder-key")
     await _signup_and_login(client, valid_signup)
     headers = _csrf_headers(client)
     created = await client.post("/api/v1/conversations", json={}, headers=headers)
-    url = f"/api/v1/conversations/{created.json()['id']}"
+    conversation_id = UUID(created.json()["id"])
+    url = f"/api/v1/conversations/{conversation_id}"
 
     for prompt in ("Find travel from Hyderabad to Delhi", "Find travel from Hyderabad to Goa"):
         turn = await client.post(f"{url}/messages", json={"content": prompt}, headers=headers)
         assert turn.status_code == 201
         assert (await client.get(url)).json()["title"] == "Hyderabad → Delhi"
+    assert await db_session.scalar(
+        select(Conversation.title).where(Conversation.id == conversation_id)
+    ) == "Hyderabad → Delhi"
 
     for title, expected in (("New trip", "Hyderabad → Delhi"), ("My notes", "My notes")):
         renamed = await client.patch(url, json={"title": title}, headers=headers)
         assert renamed.status_code == 200
+        assert (await client.get(url)).json()["title"] == expected
+        assert (await client.get("/api/v1/conversations")).json()[0]["title"] == expected
+        assert await db_session.scalar(
+            select(Conversation.title).where(Conversation.id == conversation_id)
+        ) == title
         reply = await client.post(
             f"{url}/messages", json={"content": "how are you"}, headers=headers,
         )

@@ -4,15 +4,17 @@ React, TypeScript, Vite and Tailwind CSS frontend for the DevSafar AI travel pla
 
 ## Run it
 
-```bash
-npm install
-cp .env.example .env.local
+Run `npm install` once from `frontend`, then run `./dev.ps1` from the repository root
+to start both the frontend and backend. To run Vite separately, start the API first
+with `./dev.ps1 -BackendOnly` from the root, then run from `frontend`:
+
+```powershell
 npm run dev
 ```
 
-The dev server proxies `/api` to the FastAPI backend (`VITE_DEV_PROXY_TARGET`, default `http://127.0.0.1:8000`).
-The backend has no CORS middleware, so the browser must reach both on one origin. That keeps the HttpOnly auth
-cookie and the CSRF cookie working. Serve them on one origin in production too.
+Vite proxies `/api` to `http://127.0.0.1:8011` by default. When running Vite separately,
+set `VITE_DEV_PROXY_TARGET` only if the API uses a different address. The proxy keeps
+browser requests on one origin so the HttpOnly auth cookie and CSRF cookie work.
 
 ## Scripts
 

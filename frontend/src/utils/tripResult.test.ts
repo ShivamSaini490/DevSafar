@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { ChatMessages } from '../features/chat/components/ChatMessages.tsx'
 import { TripResultView } from '../features/itinerary/TripResultView.tsx'
 import sampleTripJson from '../test-fixtures/trip.sample.json'
 import type { AttractionOption, BookingLink, TripResponse } from '../types/trip.ts'
@@ -53,6 +54,42 @@ function booking(overrides: Partial<BookingLink>): BookingLink {
 }
 
 describe('trip result helpers', () => {
+  it.each([
+    ['flight', 'Skyscanner', 'https://www.skyscanner.co.in/', 'plane'],
+    ['train', 'IRCTC', 'https://www.irctc.co.in/nget/train-search', 'train-front'],
+    ['bus', 'redBus', 'https://www.redbus.in/', 'bus-front'],
+    ['road', 'MakeMyTrip Cabs', 'https://www.makemytrip.com/car-rental/', 'car-front'],
+  ] as const)('shows %s booking actions directly in the chat reply', (mode, provider, url, icon) => {
+    const leg = {
+      ...fixtureTrip().route_legs[0], mode, origin: 'Delhi', destination: 'Hyderabad', travel_date: '2026-12-01',
+    }
+    const link = booking({
+      mode, provider, url, label: `Search on ${provider}`, origin: leg.origin,
+      destination: leg.destination, date: leg.travel_date, leg_index: 0,
+    })
+    const trip = minimalTrip({
+      assistant_reply: 'Check current fares with the provider.',
+      route_legs: [leg],
+      booking_links: [
+        link,
+        { ...link, provider: 'Wrong date', date: '2026-12-02', url: 'https://www.makemytrip.com/' },
+        { ...link, provider: 'Unsafe link', url: 'javascript:alert(1)' },
+      ],
+    })
+    const html = renderToStaticMarkup(createElement(ChatMessages, {
+      messages: [{ id: 'lookup', role: 'assistant', content: trip.assistant_reply!, trip }],
+      isSending: false,
+      error: null,
+    }))
+
+    expect(html).toContain(`href="${url}"`)
+    expect(html).toContain(`aria-label="Search on ${provider}"`)
+    expect(html).toContain(`lucide-${icon}`)
+    expect(html).not.toMatch(/Trip summary|Wrong date|Unsafe link|Feasibility not confirmed/)
+    if (mode === 'road') expect(html).toContain('origin=Delhi&amp;destination=Hyderabad')
+    else expect(html).not.toContain('www.google.com/maps/dir')
+  })
+
   it('distinguishes a listed segment from a checked trip', () => {
     const flight = {
       ...fixtureTrip().transport_options.find((option) => option.mode === 'flight')!,

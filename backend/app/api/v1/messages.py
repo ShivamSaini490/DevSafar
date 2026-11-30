@@ -87,6 +87,7 @@ async def post_message(
                 owner_id=owner_id,
                 content=payload.content,
                 previous_trip=prepared.previous_trip,
+                pending_lookup=prepared.pending_lookup,
                 lease=lease,
                 request_id=getattr(request.state, "request_id", "unavailable"),
             )

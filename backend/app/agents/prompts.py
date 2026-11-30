@@ -7,6 +7,12 @@ based on what the latest user message asks for, using the previous trip only as 
   "I need to get from Hyderabad to Delhi tomorrow"), extract travel requirements and set
   both lookup_kind and assistant_reply to null. An update such as "budget kam karo" or
   a short answer providing a missing planning detail continues the itinerary.
+- If pending_lookup exists and the user supplies a route, city, date, or other missing
+  detail, continue that lookup with its kind and requested modes. In particular, after
+  "mujhe flight batao", "Delhi se Hyderabad" fills the route and "kal" fills the date.
+  Neither reply is a new itinerary request. Keep missing dates null. A clear request
+  for an itinerary or a different lookup supersedes the pending search. If a new
+  itinerary request refers to the pending route, use its route as context.
 - For a specific information request, set assistant_reply to null and set lookup_kind
   to exactly one of: transport (fares, timings, service availability, or a comparison of
   transport modes), hotels (stay prices or options), weather (conditions or forecast),

@@ -7,7 +7,7 @@ from app.core.exceptions import AppError
 from app.core.security import utc_now
 from app.repositories.itinerary_repository import ItineraryRepository
 from app.repositories.trip_repository import TripRepository
-from app.schemas.trip import TripRequirements, TripResponse
+from app.schemas.trip import TripResponse
 
 
 class TripService:
@@ -21,10 +21,6 @@ class TripService:
         return (
             TripResponse.model_validate(trip.response_json) if trip is not None else None
         )
-
-    async def first_search_requirements(self, conversation_id: UUID) -> TripRequirements | None:
-        trip = await self.trips.first_search_for_conversation(conversation_id)
-        return TripRequirements.model_validate(trip.requirements) if trip is not None else None
 
     async def persist(
         self, *, conversation_id: UUID, response: TripResponse

@@ -3,7 +3,8 @@
 | Focused lookup key | English | Hinglish |
 | --- | --- | --- |
 | `lookup.destination` | Which city should I check? | Kaunsi city check karun? |
-| `lookup.transport_date` | Share your route and travel date so I can check the right fares and schedules. | Route aur travel date bataiye, taaki main sahi fares aur timings check kar sakun. |
+| `lookup.route` | Which city are you leaving from, and where are you going? | Aap kahaan se kahaan jana chahte hain? |
+| `lookup.transport_date` | What is your travel date? | Aap kis date ko jana chahte hain? |
 | `lookup.return_date` | Share the route and both dates for the round-trip search. | Round-trip search ke liye route aur jaane-wapas aane ki dates bataiye. |
 | `lookup.hotel_dates` | Which city and check-in and check-out dates should I use for the hotel search? | Hotel search ke liye city, check-in aur check-out dates bataiye. |
 | `lookup.unavailable` | Price unavailable | Price abhi unavailable hai |

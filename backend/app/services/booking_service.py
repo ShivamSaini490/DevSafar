@@ -26,10 +26,16 @@ class BookingService:
         requirements: TripRequirements,
         route_legs: list[RouteLeg],
         hotels: list[HotelOption],
+        *,
+        focused_transport: bool = False,
     ) -> list[BookingLink]:
+        links = (
+            self.provider.links(requirements, route_legs, hotels, focused_transport=True)
+            if focused_transport else self.provider.links(requirements, route_legs, hotels)
+        )
         validated: list[BookingLink] = []
         seen: set[tuple[object, ...]] = set()
-        for link in self.provider.links(requirements, route_legs, hotels):
+        for link in links:
             normalized_url = validate_external_url(
                 str(link.url),
                 allowed_hosts=self.allowed_hosts,

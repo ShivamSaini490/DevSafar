@@ -9,8 +9,9 @@ from app.i18n.messages import Language, message
 from app.integrations.base import ProviderBundle, StubMapsProvider
 from app.schemas.budget import empty_budget
 from app.schemas.common import PriceQuote
-from app.schemas.transport import TransportOption
+from app.schemas.transport import RouteLeg, TransportOption
 from app.schemas.trip import TripResponse
+from app.services.booking_service import BookingService
 from app.services.fare_estimator import FareEstimator
 from app.services.price_engine import PriceEngine
 from app.utils.datetime_utils import as_india_time
@@ -58,6 +59,8 @@ def build_lookup_node(
     provider_factory: Callable[[datetime], ProviderBundle], *, settings: Settings,
     price_engine: PriceEngine | None,
 ) -> Callable[[TravelState], Awaitable[dict[str, Any]]]:
+    booking_service = BookingService(settings)
+
     async def lookup_node(state: TravelState) -> dict[str, Any]:
         requirements, fetched_at = state["requirements"], state["fetched_at"]
         if requirements is None or fetched_at is None:
@@ -65,6 +68,7 @@ def build_lookup_node(
         language = requirements.language
         kind = state["lookup_kind"]
         lines: list[str] = []
+        route_legs: list[RouteLeg] = []
         if kind == "transport":
             maps = (
                 provider_factory(fetched_at).maps
@@ -80,6 +84,13 @@ def build_lookup_node(
                     trip_id=state["trip_id"], requirements=requirements, options=rows,
                 )
             lines = [_transport_line(row, language) for row in rows]
+            route_legs = [
+                RouteLeg(
+                    origin=row.origin, destination=row.destination, mode=row.mode,
+                    travel_date=row.travel_date, price=row.price,
+                )
+                for row in rows
+            ]
         elif kind == "hotels":
             hotels = FareEstimator(settings).estimate_hotel_lookup(requirements, fetched_at=fetched_at)
             if price_engine is not None:
@@ -121,6 +132,9 @@ def build_lookup_node(
             trip_id=state["trip_id"], status="completed", requirements=requirements,
             assistant_reply=content + caveat,
             language=language, feasible=None, budget=empty_budget(),
+            route_legs=route_legs,
+            booking_links=booking_service.build(requirements, route_legs, [], focused_transport=True)
+            if route_legs else [],
         )
         return {"final_response": response}
 

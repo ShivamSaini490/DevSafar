@@ -30,7 +30,7 @@ from app.core.tracing import ChatMode, graph_tracing_context
 from app.i18n.messages import detect_language, message
 from app.integrations.base import ProviderBundle
 from app.rag.retriever import DestinationKnowledgeRetriever
-from app.schemas.trip import TripResponse
+from app.schemas.trip import FocusedLookup, TripResponse
 from app.services.price_engine import PriceEngine
 from app.utils.datetime_utils import india_now
 
@@ -70,6 +70,7 @@ class TripPlanner(Protocol):
         chat_mode: ChatMode,
         trip_id: UUID | None = None,
         progress_callback: ProgressCallback | None = None,
+        pending_lookup: FocusedLookup | None = None,
     ) -> TripResponse: ...
 
 
@@ -90,9 +91,9 @@ def _progress_node(stage: ProgressStage, node: Callable[[TravelState], Any]) -> 
                 },
             )
         status: ProgressStatus = "completed"
+        # Optional destination research can degrade independently of route research.
         if stage == "research" and any(
-            getattr(source, "status", "ok") == "degraded"
-            and getattr(source, "reason", None) not in {"not_enabled", "no_results", "no_document_for_destination"}
+            source.name == "osrm" and source.status == "degraded"
             for source in result.get("provider_sources", [])
         ):
             status = "degraded"
@@ -184,6 +185,7 @@ class LangGraphTripPlanner:
         chat_mode: ChatMode,
         trip_id: UUID | None = None,
         progress_callback: ProgressCallback | None = None,
+        pending_lookup: FocusedLookup | None = None,
     ) -> TripResponse:
         fetched_at = utc_now()
         initial: TravelState = {
@@ -193,6 +195,7 @@ class LangGraphTripPlanner:
             "user_prompt": user_prompt,
             "requirements": None,
             "previous_trip": previous_trip,
+            "pending_lookup": pending_lookup,
             "route_options": [],
             "transport_options": [],
             "hotels": [],

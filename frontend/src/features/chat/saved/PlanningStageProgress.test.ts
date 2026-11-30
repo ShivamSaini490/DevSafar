@@ -18,7 +18,8 @@ describe('PlanningStageProgress', () => {
     expect(positions).toEqual([...positions].sort((left, right) => left - right))
     expect(html.match(/aria-current="step"/g)).toHaveLength(1)
     expect(html.match(/motion-safe:animate-spin/g)).toHaveLength(1)
-    expect(html).toContain('Partial data')
+    expect(html).toContain('Route data limited')
+    expect(html).toContain('Some route details are unavailable.')
     expect(html).toContain('2/5 finished')
     expect(html).toContain('Building your trip options…')
   })
@@ -28,6 +29,7 @@ describe('PlanningStageProgress', () => {
       progress: { intent: 'completed', research: 'completed', planning: 'completed', validation: 'completed', response: 'completed' },
     }))
     expect(html).toContain('5/5 finished')
+    expect(html).not.toContain('Route data limited')
     expect(html).not.toContain('animate-spin')
     expect(html).not.toContain('aria-current')
   })

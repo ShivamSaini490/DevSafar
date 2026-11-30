@@ -62,10 +62,9 @@ async def list_conversations(
     limit: Annotated[int, Query(ge=1, le=50)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> list[ConversationResponse]:
-    conversations = await ConversationService(db).list_active(
+    return await ConversationService(db).list_active(
         owner_id=context.user.id, limit=limit, offset=offset
     )
-    return [ConversationResponse.model_validate(item) for item in conversations]
 
 
 @router.get("/{conversation_id}", response_model=ConversationResponse)
@@ -74,10 +73,9 @@ async def get_conversation(
     context: Annotated[AuthContext, Depends(get_auth_context)],
     db: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ConversationResponse:
-    conversation = await ConversationService(db).get_required(
+    return await ConversationService(db).get_details(
         conversation_id=conversation_id, owner_id=context.user.id
     )
-    return ConversationResponse.model_validate(conversation)
 
 
 @router.patch("/{conversation_id}", response_model=ConversationResponse)

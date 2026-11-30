@@ -28,7 +28,7 @@ from app.core.logging import bind_request_id, current_request_id, reset_request_
 from app.core.rate_limiter import PlanningLease
 from app.core.tracing import temporary_chat_tracing_enabled
 from app.db.session import create_planning_stream_redis_client
-from app.schemas.trip import TripResponse
+from app.schemas.trip import FocusedLookup, TripResponse
 from app.services.chat_service import ChatService
 from app.services.temporary_chat_service import (
     PreparedTemporaryTurn,
@@ -346,6 +346,7 @@ class AsyncPlanningService:
         owner_id: UUID,
         content: str,
         previous_trip: TripResponse | None,
+        pending_lookup: FocusedLookup | None,
         lease: PlanningLease,
         request_id: str,
     ) -> None:
@@ -356,6 +357,7 @@ class AsyncPlanningService:
                 user_prompt=content,
                 previous_trip=previous_trip,
                 chat_mode="saved",
+                pending_lookup=pending_lookup,
                 trip_id=trip_id,
                 progress_callback=lambda stage, status: self.streams.publish_progress(
                     trip_id, stage, status
@@ -409,6 +411,7 @@ class AsyncPlanningService:
                 user_prompt=content,
                 previous_trip=prepared.previous_trip,
                 chat_mode="temporary",
+                pending_lookup=prepared.pending_lookup,
                 trip_id=trip_id,
                 progress_callback=lambda stage, status: self.streams.publish_progress(
                     trip_id, stage, status

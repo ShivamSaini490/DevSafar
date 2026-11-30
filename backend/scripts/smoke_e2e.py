@@ -284,8 +284,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--base-url",
-        default="http://127.0.0.1:8000",
-        help="Running API base URL (default: http://127.0.0.1:8000)",
+        default="http://127.0.0.1:8011",
+        help="Running API base URL (default: %(default)s)",
     )
     return parser
 

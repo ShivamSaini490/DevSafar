@@ -19,7 +19,6 @@ from app.agents.prompts import (
     ATTRACTION_EXTRACTION_SYSTEM_PROMPT,
     INTENT_SYSTEM_PROMPT,
 )
-from app.agents.state import LookupKind
 from app.core.config import Settings
 from app.core.logging import redact_sensitive_data
 from app.core.rate_limiter import ExternalCallBudget
@@ -28,7 +27,7 @@ from app.schemas.attraction import (
     AttractionCategory,
     AttractionExtraction,
 )
-from app.schemas.trip import TripRequirements, TripResponse
+from app.schemas.trip import FocusedLookup, LookupKind, TripRequirements, TripResponse
 from app.utils.datetime_utils import (
     INDIA_TIME_ZONE,
     as_india_time,
@@ -215,15 +214,10 @@ class ConversationalReply:
     text: str
 
 
-@dataclass(frozen=True, slots=True)
-class FocusedLookup:
-    kind: LookupKind
-    requirements: TripRequirements
-
-
 class IntentModel(Protocol):
     async def extract_requirements(
-        self, *, user_prompt: str, previous_trip: TripResponse | None
+        self, *, user_prompt: str, previous_trip: TripResponse | None,
+        pending_lookup: FocusedLookup | None = None,
     ) -> TripRequirements | ConversationalReply | FocusedLookup: ...
 
 
@@ -771,7 +765,10 @@ def _parse_requirements(
         user_prompt=user_prompt,
     )
     requirements = TripRequirements.model_validate(normalized)
-    return FocusedLookup(lookup_kind, requirements) if lookup_kind is not None else requirements
+    return (
+        FocusedLookup(kind=lookup_kind, requirements=requirements)
+        if lookup_kind is not None else requirements
+    )
 
 
 def _validation_error_details(exc: ValidationError) -> list[dict[str, object]]:
@@ -805,7 +802,8 @@ class GroqIntentModel:
         )
 
     async def extract_requirements(
-        self, *, user_prompt: str, previous_trip: TripResponse | None
+        self, *, user_prompt: str, previous_trip: TripResponse | None,
+        pending_lookup: FocusedLookup | None = None,
     ) -> TripRequirements | ConversationalReply | FocusedLookup:
         if not self.settings.groq_configured:
             raise IntentModelFailure(
@@ -819,6 +817,9 @@ class GroqIntentModel:
             "user_prompt": user_prompt,
             "previous_trip": (
                 previous_trip.model_dump(mode="json") if previous_trip is not None else None
+            ),
+            "pending_lookup": (
+                pending_lookup.model_dump(mode="json") if pending_lookup is not None else None
             ),
         }
         schema_instruction = json.dumps(

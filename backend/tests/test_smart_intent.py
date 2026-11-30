@@ -14,7 +14,7 @@ from app.agents.prompts import INTENT_SYSTEM_PROMPT
 from app.core.config import Settings
 from app.integrations.base import ProviderBundle
 from app.integrations.serpapi_flights import FlightProviderResult, SerpApiFlightsProvider
-from app.schemas.trip import TripRequirements, TripResponse
+from app.schemas.trip import FocusedLookup, TripRequirements, TripResponse
 from app.services.budget_service import BudgetService
 from app.services.chat_service import summarize_trip
 from app.services.price_engine import PriceEngine
@@ -166,6 +166,8 @@ class FixtureCompletion:
     [
         ("kal Hyderabad se Delhi flight ka fare?", "transport", "lookup_transport", "flight"),
         ("kal Hyderabad se Delhi train ka fare, flight mat dekhna", "transport", "lookup_transport", "train"),
+        ("kal Hyderabad se Delhi bus ka fare?", "transport", "lookup_transport", "bus"),
+        ("kal Hyderabad se Delhi by road dikhao", "transport", "lookup_transport", "road"),
         ("Delhi hotels 3 Nov to 5 Nov", "hotels", "lookup_hotels", None),
         ("kal Delhi ka weather?", "weather", "lookup_weather", None),
         ("Delhi mein ghoomne ki jagah batao", "attractions", None, None),
@@ -178,7 +180,8 @@ async def test_focused_questions_only_use_the_relevant_lookup(
     payload: dict[str, object] = {"lookup_kind": kind, "destinations": ["Delhi"]}
     if kind == "transport":
         payload.update(
-            origin="Hyderabad", preferred_modes=["flight", "train"] if selected_mode == "flight" else ["train"],
+            origin="Hyderabad",
+            preferred_modes=["flight", "train"] if selected_mode == "flight" else [selected_mode],
         )
     if kind == "hotels":
         payload.update(start_date="2026-11-03", end_date="2026-11-05")
@@ -207,14 +210,22 @@ async def test_focused_questions_only_use_the_relevant_lookup(
     assert response.itinerary_days == []
     assert progress == ["intent", "research"]
     assert [call[0] for call in price_engine.method_calls] == ([lookup_method] if lookup_method else [])
-    assert providers.call_count == (1 if kind == "attractions" else 0)
+    assert providers.call_count == (1 if kind == "attractions" or selected_mode == "road" else 0)
     if selected_mode is not None:
         options = price_engine.lookup_transport.await_args.kwargs["options"]
         assert [option.mode for option in options] == [selected_mode]
         assert options[0].travel_date == NOW.date() + timedelta(days=1)
         assert selected_mode.title() in response.assistant_reply and "estimate" in response.assistant_reply
+        assert {link.mode for link in response.booking_links} == {selected_mode}
+        assert all(
+            link.origin == "Hyderabad" and link.destination == "Delhi"
+            and link.date == options[0].travel_date and not link.price_known
+            for link in response.booking_links
+        )
     elif kind == "weather":
         assert price_engine.lookup_weather.await_args.args[0].start_date == NOW.date() + timedelta(days=1)
+    if kind != "transport":
+        assert response.booking_links == []
 
 
 @pytest.mark.asyncio
@@ -250,6 +261,37 @@ async def test_missing_lookup_date_asks_before_running_providers(settings: Setti
 
     assert response.assistant_reply and "travel date" in response.assistant_reply
     providers.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt", [
+    "Delhi se Hyderabad ka trip plan karo",
+    "Create a 3-day itinerary from Delhi to Hyderabad",
+])
+async def test_explicit_itinerary_request_supersedes_pending_flight(
+    settings: Settings, prompt: str,
+) -> None:
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
+    model = GroqIntentModel(configured, client=FixtureCompletion({
+        "lookup_kind": "transport", "origin": "Delhi", "destinations": ["Hyderabad"],
+        "start_date": "2026-11-03",
+    }))
+    providers = Mock(side_effect=ProviderBundle.stubs)
+    planner = LangGraphTripPlanner(
+        configured, intent_model=model, provider_factory=providers, now_provider=lambda: NOW,
+    )
+
+    response = await planner.run(
+        conversation_id=None, user_prompt=prompt,
+        previous_trip=None, chat_mode="temporary",
+        pending_lookup=FocusedLookup(
+            kind="transport", requirements=TripRequirements(preferred_modes=["flight"]),
+        ),
+    )
+
+    assert response.assistant_reply is None and response.pending_lookup is None
+    assert response.itinerary_days
+    providers.assert_called_once()
 
 
 @pytest.mark.asyncio

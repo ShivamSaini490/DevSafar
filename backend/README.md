@@ -18,9 +18,8 @@ Do not commit local environment files or secrets. Copy the placeholder template 
 the local copy from a secrets manager or developer-only source:
 
 ```powershell
-Copy-Item .env.example .env
-docker compose -f ..\docker-compose.yml up -d postgres redis
-python -m venv .venv
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item .env.example .env }
+py -3.12 -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
@@ -55,15 +54,26 @@ comments; real values belong outside version control.
 
 ## Migrations and running the API
 
-Apply migrations before every application start:
+From the repository root, `./dev.ps1` starts the frontend and API. Use
+`./backend/dev.ps1` from the root or `./dev.ps1` from `backend` when Vite is already
+running. The backend-only launcher uses the project's Python 3.12 environment on
+port `8011` and leaves Vite running. It waits for PostgreSQL and Redis and applies
+migrations before starting the API. Add `-SkipDependencies` to use already-running services.
+
+If a bare `uvicorn` command shows Python 3.14, `No module named 'langgraph'`, or port
+`8000`, stop that process with `Ctrl+C` and use the backend launcher. Bare `uvicorn`
+uses the executable on your shell's PATH and its own default port.
+
+To start the API manually after PostgreSQL and Redis are ready, run from `backend`:
 
 ```powershell
 .venv\Scripts\alembic.exe upgrade head
-.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8011 --reload
 ```
 
-Liveness is `GET /api/v1/health`. Readiness is `GET /api/v1/ready` and checks only
-PostgreSQL and Redis.
+The Compose `app` profile also publishes the API on host port `8011` by default. Run
+one API instance at a time. Liveness is `GET /api/v1/health`. Readiness is
+`GET /api/v1/ready` and checks only PostgreSQL and Redis.
 
 Planning SSE reads use a dedicated Redis connection. Its socket timeout is always larger
 than the bounded `XREAD BLOCK` interval, while ordinary Redis commands use
@@ -163,7 +173,7 @@ Start a migrated API and run:
 
 ```powershell
 .venv\Scripts\python.exe scripts\smoke_e2e.py
-.venv\Scripts\python.exe scripts\smoke_e2e.py --base-url http://127.0.0.1:8000
+.venv\Scripts\python.exe scripts\smoke_e2e.py --base-url http://127.0.0.1:8011
 ```
 
 The script checks health/readiness, signup/login/profile, saved async SSE, stored trip

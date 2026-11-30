@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal, NotRequired, TypedDict
+from typing import NotRequired, TypedDict
 from uuid import UUID
 
 from app.core.tracing import ChatMode
@@ -11,6 +11,8 @@ from app.schemas.itinerary import ItineraryDay
 from app.schemas.transport import RouteLeg, TransportOption
 from app.schemas.trip import (
     DestinationTip,
+    FocusedLookup,
+    LookupKind,
     ModeComparison,
     Notice,
     TripFocusKind,
@@ -20,8 +22,6 @@ from app.schemas.trip import (
     WeatherForecast,
 )
 
-LookupKind = Literal["transport", "hotels", "weather", "attractions"]
-
 
 class TravelState(TypedDict):
     trip_id: UUID
@@ -30,6 +30,7 @@ class TravelState(TypedDict):
     user_prompt: str
     requirements: TripRequirements | None
     previous_trip: TripResponse | None
+    pending_lookup: NotRequired[FocusedLookup | None]
     response_focus: NotRequired[TripFocusKind | None]
     lookup_kind: NotRequired[LookupKind]
     route_options: list[RouteLeg]
