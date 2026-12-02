@@ -58,7 +58,10 @@ export function retryAfterSeconds(value: string | null, now = Date.now()): numbe
 export function friendlyApiMessage(status: number, retryAfter?: number, code?: string): string | null {
   switch (status) {
     case 401:
-      return 'Your session expired. Go to sign in and try again.'
+      // A wrong email/password is not an expired session: let the server message show.
+      return code === 'invalid_credentials'
+        ? null
+        : 'Your session expired. Go to sign in and try again.'
     case 403:
       return 'The security check failed. Refresh the page and try again.'
     case 404:

@@ -1,5 +1,22 @@
 import type { ReactNode } from 'react'
-import { BusFront, CarFront, MapPinned, Plane, TrainFront } from 'lucide-react'
+import {
+  BedDouble,
+  BusFront,
+  CalendarDays,
+  CarFront,
+  CloudSun,
+  Info,
+  Landmark,
+  Lightbulb,
+  MapPinned,
+  MessageCircleQuestion,
+  Plane,
+  ReceiptIndianRupee,
+  Route,
+  TrainFront,
+  Wallet,
+  type LucideIcon,
+} from 'lucide-react'
 import type {
   BookingLink,
   BudgetCategory,
@@ -40,12 +57,69 @@ import {
 
 const DISPLAY_MODES = ['flight', 'train', 'bus', 'road'] as const
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+// Each answer card gets its own colour so the trip result is easy to scan.
+// Full class strings are listed here so Tailwind can find them.
+type Tone = 'teal' | 'indigo' | 'sky' | 'amber' | 'violet' | 'rose' | 'emerald' | 'orange' | 'pink' | 'lime'
+
+const TONES: Record<Tone, { head: string; icon: string; border: string }> = {
+  teal: { head: 'from-teal-50', icon: 'bg-teal text-white', border: 'border-teal-100' },
+  indigo: { head: 'from-indigo-50', icon: 'bg-indigo-500 text-white', border: 'border-indigo-100' },
+  sky: { head: 'from-sky-50', icon: 'bg-sky-500 text-white', border: 'border-sky-100' },
+  amber: { head: 'from-amber-50', icon: 'bg-amber-500 text-white', border: 'border-amber-100' },
+  violet: { head: 'from-violet-50', icon: 'bg-violet-500 text-white', border: 'border-violet-100' },
+  rose: { head: 'from-rose-50', icon: 'bg-rose-500 text-white', border: 'border-rose-100' },
+  emerald: { head: 'from-emerald-50', icon: 'bg-emerald-500 text-white', border: 'border-emerald-100' },
+  orange: { head: 'from-orange-50', icon: 'bg-orange-500 text-white', border: 'border-orange-100' },
+  pink: { head: 'from-pink-50', icon: 'bg-pink-500 text-white', border: 'border-pink-100' },
+  lime: { head: 'from-lime-50', icon: 'bg-lime-600 text-white', border: 'border-lime-100' },
+}
+
+function Section({ title, children, tone = 'teal', icon: Icon }: {
+  title: string
+  children: ReactNode
+  tone?: Tone
+  icon?: LucideIcon
+}) {
+  const theme = TONES[tone]
   return (
-    <section className="rounded-2xl border border-line bg-white p-4 sm:p-5">
-      <h3 className="font-display text-xl font-bold text-ink-soft">{title}</h3>
-      <div className="mt-3">{children}</div>
+    <section className={`overflow-hidden rounded-2xl border bg-white shadow-[0_1px_2px_rgba(12,28,44,0.04)] transition-shadow hover:shadow-[0_10px_28px_-14px_rgba(12,28,44,0.25)] ${theme.border}`}>
+      <header className={`flex items-center gap-3 bg-linear-to-r ${theme.head} to-white px-4 py-3 sm:px-5`}>
+        {Icon && (
+          <span className={`grid size-9 shrink-0 place-items-center rounded-xl shadow-sm ${theme.icon}`}>
+            <Icon className="size-[18px]" aria-hidden="true" />
+          </span>
+        )}
+        <h3 className="font-display text-xl font-bold text-ink-soft">{title}</h3>
+      </header>
+      <div className="px-4 pb-4 pt-2 sm:px-5 sm:pb-5">{children}</div>
     </section>
+  )
+}
+
+// Colours for each transport mode: flight = sky, train = violet, bus = orange, road = emerald.
+const MODE_THEME = {
+  flight: { panel: 'border-sky-200 bg-sky-50/70', icon: 'bg-sky-500', box: 'ring-sky-100', title: 'text-sky-900', chip: 'bg-sky-100 text-sky-800' },
+  train: { panel: 'border-violet-200 bg-violet-50/70', icon: 'bg-violet-500', box: 'ring-violet-100', title: 'text-violet-900', chip: 'bg-violet-100 text-violet-800' },
+  bus: { panel: 'border-orange-200 bg-orange-50/70', icon: 'bg-orange-500', box: 'ring-orange-100', title: 'text-orange-900', chip: 'bg-orange-100 text-orange-800' },
+  road: { panel: 'border-emerald-200 bg-emerald-50/70', icon: 'bg-emerald-500', box: 'ring-emerald-100', title: 'text-emerald-900', chip: 'bg-emerald-100 text-emerald-800' },
+} as const
+
+const SUMMARY_TILES = [
+  'bg-teal-50 ring-teal-100',
+  'bg-sky-50 ring-sky-100',
+  'bg-violet-50 ring-violet-100',
+  'bg-amber-50 ring-amber-100',
+  'bg-rose-50 ring-rose-100',
+  'bg-emerald-50 ring-emerald-100',
+  'bg-indigo-50 ring-indigo-100',
+]
+
+function Fact({ label, children, strong = false }: { label: string; children: ReactNode; strong?: boolean }) {
+  return (
+    <div className="flex items-baseline justify-between gap-3 py-1">
+      <span className="text-muted">{label}</span>
+      <span className={`text-right ${strong ? 'text-base font-bold text-ink-soft' : 'font-medium'}`}>{children}</span>
+    </div>
   )
 }
 
@@ -178,7 +252,7 @@ function BudgetComparisonSection({ trip }: { trip: TripResponse }) {
   const modeLabels = { flight: 'Flight', train: 'Train', bus: 'Bus', road: labels.byRoad }
   const hasComparison = trip.mode_comparison.some((row) => row.budget_fit)
   return (
-    <Section title={labels.budgetComparison}>
+    <Section title={labels.budgetComparison} tone="emerald" icon={Wallet}>
       <p className="font-semibold">{labels.yourBudget}: {formatMoney(budget)}</p>
       <p className="mt-1 text-sm text-muted">
         {[origin, ...destinations].filter(Boolean).join(' → ')} · {tripType(trip) === 'round_trip' ? labels.roundTrip : labels.oneWay} · {labels.travellers}: {travelers}
@@ -193,7 +267,7 @@ function BudgetComparisonSection({ trip }: { trip: TripResponse }) {
           const quote = row.transport_price
           const fare = quote.amount_min != null && quote.amount_max != null ? { ...quote, amount: null } : quote
           return (
-            <li key={row.mode} className="rounded-xl bg-paper p-3 text-sm">
+            <li key={row.mode} className={`rounded-xl border p-3 text-sm ${MODE_THEME[row.mode].panel}`}>
               <div className="flex flex-wrap items-center justify-between gap-1">
                 <h4 className="font-semibold">{modeLabels[row.mode]}</h4>
                 {row.recommended && fit.trip === 'within_budget' && row.meets_deadline_estimate !== false && (
@@ -247,19 +321,19 @@ function TransportModesSection({ trip }: { trip: TripResponse }) {
     : budgetRows.length ? DISPLAY_MODES.filter((mode) => budgetModes.includes(mode)) : DISPLAY_MODES
   if (!modes.length) return null
   const modeLabels = { flight: 'Flight', train: 'Train', bus: 'Bus', road: labels.byRoad }
-  const renderAlternative = (option: ConnectionAlternative) => {
+  const renderAlternative = (option: ConnectionAlternative, mode: (typeof DISPLAY_MODES)[number]) => {
     const fallbackShown = option.segments.some((segment) =>
       segment.mode === 'road' && segment.origin === option.road_fallback.origin
       && segment.destination === option.road_fallback.destination,
     )
     return (
-      <article key={option.hub_code} className="rounded-xl bg-paper p-3 text-sm">
-        <p className="font-semibold">{option.hub_name} ({option.hub_code})</p>
-        <p className="text-muted">{option.distance_to_destination_km} km {hindi ? 'destination se (seedhi doori)' : 'from destination (straight line)'}</p>
-        <ol className="mt-2 space-y-2">
+      <article key={option.hub_code} className={`rounded-xl bg-white p-3 text-sm shadow-sm ring-1 ${MODE_THEME[mode].box}`}>
+        <p className={`font-semibold ${MODE_THEME[mode].title}`}>{option.hub_name} ({option.hub_code})</p>
+        <p className="mt-0.5 text-xs text-muted">{option.distance_to_destination_km} km {hindi ? 'destination se (seedhi doori)' : 'from destination (straight line)'}</p>
+        <ol className="mt-3 space-y-3 border-l-2 border-dashed border-line pl-3">
           {option.segments.map((segment, index) => (
               <li key={index}>
-                <p><span className="font-semibold capitalize">{segment.mode}</span> · {segment.origin}{segment.origin_hub_code && ` (${segment.origin_hub_code})`} → {segment.destination}{segment.destination_hub_code && ` (${segment.destination_hub_code})`}</p>
+                <p><span className={`mr-1 rounded-md px-1.5 py-0.5 text-xs font-semibold capitalize ${segment.mode === 'road' ? MODE_THEME.road.chip : MODE_THEME[mode].chip}`}>{segment.mode}</span> {segment.origin}{segment.origin_hub_code && ` (${segment.origin_hub_code})`} → {segment.destination}{segment.destination_hub_code && ` (${segment.destination_hub_code})`}</p>
                 {segment.mode === 'road' ? (
                   <DrivingMapLink origin={segment.origin} destination={segment.destination} label={labels.openDrivingMap} />
                 ) : (
@@ -286,15 +360,19 @@ function TransportModesSection({ trip }: { trip: TripResponse }) {
     )
   }
   return (
-    <Section title={labels.transportOptions}>
+    <Section title={labels.transportOptions} tone="indigo" icon={Route}>
       {!groups.length && <p className="text-sm text-muted">{labels.noTransportOptions}</p>}
       {groups.map((group, index) => {
         const route = trip.connecting_routes?.find((item) =>
           item.origin === group.origin && item.destination === group.destination,
         )
         return (
-          <div key={group.key} className="mt-3 space-y-3">
-            <h4 className="font-semibold">{labels.leg} {index + 1}: {group.origin} → {group.destination}</h4>
+          <div key={group.key} className={`space-y-3 ${index > 0 ? 'mt-6 border-t border-dashed border-line pt-5' : 'mt-2'}`}>
+            <h4 className="flex flex-wrap items-center gap-2 font-semibold">
+              <span className="grid size-7 place-items-center rounded-full bg-indigo-500 text-xs font-bold text-white">{index + 1}</span>
+              <span className="sr-only">{labels.leg} {index + 1}: </span>
+              <span className="rounded-full bg-indigo-50 px-3 py-1 text-indigo-900 ring-1 ring-indigo-100">{group.origin} → {group.destination}</span>
+            </h4>
             {modes.map((mode) => {
               const hideUnpricedConnections = budgetFollowup || (!focus && budgetRows.length > 0)
               const alternatives = hideUnpricedConnections ? [] : mode === 'flight' ? route?.flights ?? [] : mode === 'train' ? route?.trains ?? [] : []
@@ -308,48 +386,55 @@ function TransportModesSection({ trip }: { trip: TripResponse }) {
               const requested = trip.requirements.preferred_modes?.includes(mode)
               const recommended = trip.mode_comparison.some((comparison) => comparison.mode === mode && comparison.recommended
                 && (!comparison.budget_fit || comparison.budget_fit.trip === 'within_budget'))
+              const theme = MODE_THEME[mode]
+              const ModeIcon = transportIcons[mode]
               return (
-                <section key={mode} aria-label={modeLabels[mode]}>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h5 className="font-semibold">{modeLabels[mode]}</h5>
-                    {(requested || recommended) && <span className="rounded-full bg-mint px-2 py-0.5 text-xs text-teal-deep">
-                      {requested ? (hindi ? 'Aapki choice' : 'Your choice') : labels.recommended}
+                <section key={mode} aria-label={modeLabels[mode]}><div className={`rounded-2xl border p-3 sm:p-4 ${theme.panel}`}>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className={`grid size-8 place-items-center rounded-lg text-white shadow-sm ${theme.icon}`}>
+                      <ModeIcon className="size-4" aria-hidden="true" />
+                    </span>
+                    <h5 className={`font-display text-lg font-bold ${theme.title}`}>{modeLabels[mode]}</h5>
+                    {(requested || recommended) && <span className="rounded-full bg-linear-to-r from-amber-400 to-orange-400 px-2.5 py-0.5 text-xs font-semibold text-white shadow-sm">
+                      ★ {requested ? (hindi ? 'Aapki choice' : 'Your choice') : labels.recommended}
                     </span>}
+                    {localHub && <span className={`ml-auto rounded-full px-2.5 py-0.5 text-xs font-medium ${theme.chip}`}>{mode === 'train' ? 'Local station' : 'Local airport'}: {localHub}</span>}
                   </div>
-                  {localHub && <p className="text-sm text-muted">{mode === 'train' ? 'Local station' : 'Local airport'}: {localHub}</p>}
                   {!directRows.length && !alternatives.length && (
                     <p className="mt-1 text-sm text-muted">{hindi ? 'Route details verify nahi ho paaye.' : 'Route details could not be verified.'}</p>
                   )}
                   {(directRows.length > 0 || alternatives.length > 0) && (
-                    <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
                       {directRows.map((option, optionIndex) => {
                         const matchingLeg = trip.route_legs.find((leg) => leg.mode === mode && leg.origin === option.origin && leg.destination === option.destination)
                         const distance = option.distance_km ?? matchingLeg?.distance_km
                         return (
-                          <article key={optionIndex} className="rounded-xl bg-paper p-3 text-sm">
+                          <article key={optionIndex} className={`rounded-xl bg-white p-3 text-sm shadow-sm ring-1 ${theme.box}`}>
                             {'availability' in option && option.availability === 'unavailable' && (
                               <p className="font-semibold">{hindi ? 'Direct service ki details available nahi hain' : 'Direct service details unavailable'}</p>
                             )}
                             {'train_number' in option && option.train_number && (
-                              <p className="font-semibold">{option.train_name ?? 'Train'} ({option.train_number})</p>
+                              <p className={`font-semibold ${theme.title}`}>{option.train_name ?? 'Train'} ({option.train_number})</p>
                             )}
                             {option.time_source === 'search_result' && option.departure_at && (
-                              <p className="text-muted">{formatIndiaTime(option.departure_at)}{option.arrival_at && ` → ${formatIndiaTime(option.arrival_at)}`}</p>
+                              <p className={`mb-2 rounded-lg px-2.5 py-1.5 text-xs font-medium ${theme.chip}`}>{formatIndiaTime(option.departure_at)}{option.arrival_at && ` → ${formatIndiaTime(option.arrival_at)}`}</p>
                             )}
-                            <p className="mt-1"><span className="text-muted">{labels.duration}:</span> {formatDurationRange(option.duration_minutes_min, option.duration_minutes_max, option.duration_minutes)}</p>
-                            <p className="mt-1"><span className="text-muted">{labels.distance}:</span> {distance == null ? labels.notProvided : `${distance} km`}</p>
-                            <p className="mt-1"><span className="text-muted">{labels.price}:</span> {budgetRows.length ? <Price quote={option.price} unavailable={labels.unavailable} /> : <PlainPrice quote={option.price} unavailable={labels.unavailable} />}</p>
+                            <div className="divide-y divide-dashed divide-line">
+                              <Fact label={labels.duration}>{formatDurationRange(option.duration_minutes_min, option.duration_minutes_max, option.duration_minutes)}</Fact>
+                              <Fact label={labels.distance}>{distance == null ? labels.notProvided : `${distance} km`}</Fact>
+                              <Fact label={labels.price} strong>{budgetRows.length ? <Price quote={option.price} unavailable={labels.unavailable} /> : <PlainPrice quote={option.price} unavailable={labels.unavailable} />}</Fact>
+                            </div>
                           </article>
                         )
                       })}
-                      {alternatives.map(renderAlternative)}
+                      {alternatives.map((option) => renderAlternative(option, mode))}
                     </div>
                   )}
-                  {alternatives.length > 0 && <p className="mt-1 text-xs text-muted">{hindi ? 'Booking se pehle availability aur transfer time check karein.' : 'Check availability and allow time for each transfer before booking.'}</p>}
+                  {alternatives.length > 0 && <p className="mt-2 text-xs text-muted">{hindi ? 'Booking se pehle availability aur transfer time check karein.' : 'Check availability and allow time for each transfer before booking.'}</p>}
                   {mode === 'road'
                     ? <DrivingMapLink origin={group.origin} destination={group.destination} label={labels.openDrivingMap} />
                     : links.length > 0 && <div className="mt-3"><BookingButtons links={links} trip={trip} /></div>}
-                </section>
+                </div></section>
               )
             })}
           </div>
@@ -404,7 +489,7 @@ function Notices({ trip }: { trip: TripResponse }) {
   }
   if (NOTICE_SEVERITIES.every((severity) => groups[severity].length === 0)) return null
   return (
-    <Section title={labels.notices}>
+    <Section title={labels.notices} tone="amber" icon={Info}>
       <div className="space-y-3">
         {NOTICE_SEVERITIES.map((severity) => (
           <NoticeGroup key={severity} severity={severity} title={titles[severity]} items={groups[severity].map((notice) => notice.message)} />
@@ -421,7 +506,7 @@ function DailyCosts({ trip }: { trip: TripResponse }) {
   const food = categories.find((category) => category.name.trim().toLocaleLowerCase() === 'food')
   const hasDailyFood = food?.price_unit.toLocaleLowerCase().includes('day') === true
   return (
-    <Section title={labels.dailyCosts}>
+    <Section title={labels.dailyCosts} tone="violet" icon={ReceiptIndianRupee}>
       {food && !hasDailyFood && <p className="mb-3 text-sm text-muted">{labels.foodPerDay}: {labels.notProvided}</p>}
       <div className="overflow-x-auto">
         <table className="w-full min-w-lg text-left text-sm">
@@ -451,8 +536,8 @@ function TripTotal({ trip }: { trip: TripResponse }) {
   const formula = formatPrice({ amount: null, amount_min: budget.estimate_based_total_min, amount_max: budget.estimate_based_total_max, currency: budget.currency }, labels.unavailable)
   const omitted = budget.omitted_categories ?? budget.unknown_categories
   return (
-    <Section title={labels.totalTripCost}>
-      <dl className="grid gap-3 rounded-xl bg-paper p-3 text-sm sm:grid-cols-3">
+    <Section title={labels.totalTripCost} tone="emerald" icon={Wallet}>
+      <dl className="grid gap-3 rounded-xl bg-linear-to-br from-emerald-50 to-teal-50 p-3 text-sm ring-1 ring-emerald-100 sm:grid-cols-3">
         <div><dt className="text-muted">{labels.knownSubtotal}</dt><dd className="font-semibold">{formatMoney(budget.known_subtotal, budget.currency)}</dd></div>
         <div><dt className="text-muted">{labels.yourBudget}</dt><dd className="font-semibold">{trip.requirements.budget == null ? labels.notProvided : formatMoney(trip.requirements.budget, budget.currency)}</dd></div>
         <div><dt className="text-muted">{labels.combinedRange}</dt><dd className="font-semibold">{combined}</dd></div>
@@ -470,11 +555,11 @@ function FollowUps({ trip, onFill }: { trip: TripResponse; onFill?: (text: strin
   const followups = trip.suggested_followups ?? []
   if (!followups.length || !onFill) return null
   return (
-    <Section title={labels.followUps}>
+    <Section title={labels.followUps} tone="indigo" icon={MessageCircleQuestion}>
       <p className="text-sm text-muted">{labels.fillComposerHint}</p>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         {followups.map((followup) => (
-          <button key={followup} type="button" onClick={() => onFill(followup)} className="rounded-xl border border-line bg-paper px-4 py-3.5 text-left text-sm font-medium text-ink-soft transition-colors hover:border-teal">
+          <button key={followup} type="button" onClick={() => onFill(followup)} className="rounded-xl border border-indigo-100 bg-indigo-50/60 px-4 py-3.5 text-left text-sm font-medium text-ink-soft transition hover:-translate-y-0.5 hover:border-indigo-300 hover:bg-indigo-50">
             {followup}
           </button>
         ))}
@@ -490,7 +575,7 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
   }
   if (trip.response_focus) {
     return (
-      <div className="mt-3 space-y-4" aria-label={labels.tripResult}>
+      <div className="trip-reveal mt-3 space-y-4" aria-label={labels.tripResult}>
         {trip.response_focus.kind === 'budget' && <BudgetComparisonSection trip={trip} />}
         <TransportModesSection trip={trip} />
       </div>
@@ -506,20 +591,27 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
   const { start_date, end_date, return_deadline, budget } = trip.requirements
 
   return (
-    <div className="mt-3 space-y-4" aria-label={labels.tripResult}>
-      <Section title={labels.tripSummary}>
+    <div className="trip-reveal mt-3 space-y-4" aria-label={labels.tripResult}>
+      <Section title={labels.tripSummary} tone="teal" icon={MapPinned}>
         <div className="flex flex-wrap items-center gap-2">
-          <span className={`rounded-full px-3 py-1 text-sm font-semibold ${trip.feasible === true ? 'bg-mint text-teal-deep' : trip.feasible === false ? 'bg-red-50 text-red-800' : 'bg-amber/20 text-ink-soft'}`}>{feasibility}</span>
-          <span className="rounded-full px-3 py-1 text-sm font-semibold bg-mint text-teal-deep">{type === 'round_trip' ? labels.roundTrip : labels.oneWay}</span>
+          <span className={`rounded-full px-3 py-1 text-sm font-semibold ring-1 ${trip.feasible === true ? 'bg-mint text-teal-deep ring-teal/20' : trip.feasible === false ? 'bg-red-50 text-red-800 ring-red-200' : 'bg-amber-50 text-amber-900 ring-amber-200'}`}>{feasibility}</span>
+          <span className="rounded-full bg-indigo-50 px-3 py-1 text-sm font-semibold text-indigo-800 ring-1 ring-indigo-100">{type === 'round_trip' ? labels.roundTrip : labels.oneWay}</span>
         </div>
-        <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
-          <div><dt className="text-muted">{labels.origin}</dt><dd className="font-medium">{trip.requirements.origin ?? labels.notProvided}</dd></div>
-          <div><dt className="text-muted">{labels.destinations}</dt><dd className="font-medium">{trip.requirements.destinations.length ? trip.requirements.destinations.join(', ') : labels.notProvided}</dd></div>
-          <div><dt className="text-muted">{labels.startDate}</dt><dd className="font-medium">{trip.requirements.start_date ? formatDate(trip.requirements.start_date) : labels.notProvided}</dd></div>
-          {end_date && end_date !== start_date && <div><dt className="text-muted">{labels.endDate}</dt><dd className="font-medium">{formatDate(end_date)}</dd></div>}
-          <div><dt className="text-muted">{labels.travellers}</dt><dd className="font-medium">{trip.requirements.travelers}</dd></div>
-          {budget != null && <div><dt className="text-muted">{labels.budget}</dt><dd className="font-medium">{formatMoney(budget)}</dd></div>}
-          {type === 'round_trip' && return_deadline && <div><dt className="text-muted">{labels.returnDeadline}</dt><dd className="font-medium">{formatIndiaTime(return_deadline)}</dd></div>}
+        <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            { label: labels.origin, value: trip.requirements.origin ?? labels.notProvided },
+            { label: labels.destinations, value: trip.requirements.destinations.length ? trip.requirements.destinations.join(', ') : labels.notProvided },
+            { label: labels.startDate, value: trip.requirements.start_date ? formatDate(trip.requirements.start_date) : labels.notProvided },
+            ...(end_date && end_date !== start_date ? [{ label: labels.endDate, value: formatDate(end_date) }] : []),
+            { label: labels.travellers, value: String(trip.requirements.travelers) },
+            ...(budget != null ? [{ label: labels.budget, value: formatMoney(budget) }] : []),
+            ...(type === 'round_trip' && return_deadline ? [{ label: labels.returnDeadline, value: formatIndiaTime(return_deadline) }] : []),
+          ].map((item, index) => (
+            <div key={item.label} className={`rounded-xl px-3 py-2.5 ring-1 ${SUMMARY_TILES[index % SUMMARY_TILES.length]}`}>
+              <dt className="text-xs font-medium uppercase tracking-wide text-muted">{item.label}</dt>
+              <dd className="mt-0.5 font-semibold text-ink-soft">{item.value}</dd>
+            </div>
+          ))}
         </dl>
       </Section>
 
@@ -527,10 +619,10 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
       <TransportModesSection trip={trip} />
 
       {weather.length > 0 && (
-        <Section title={labels.weather}>
+        <Section title={labels.weather} tone="sky" icon={CloudSun}>
           <div className="grid gap-3 sm:grid-cols-2">
             {weather.map((forecast) => (
-              <article key={`${forecast.destination}-${forecast.date}`} className="rounded-xl bg-paper p-3 text-sm">
+              <article key={`${forecast.destination}-${forecast.date}`} className="rounded-xl bg-linear-to-br from-sky-50 to-white p-3 text-sm ring-1 ring-sky-100">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="font-semibold">{forecast.destination} · {formatDate(forecast.date)}</p>
                   <WeatherStatusBadge status={forecast.status} trip={trip} />
@@ -551,11 +643,11 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
 
       <DailyCosts trip={trip} />
 
-      <Section title={labels.hotels}>
+      <Section title={labels.hotels} tone="rose" icon={BedDouble}>
         {hotels.length === 0 ? <p className="text-sm text-muted">{labels.noHotels}</p> : (
           <div className="space-y-3">
             {hotels.map(({ key, destination, summary, links }) => (
-              <article key={key} className="rounded-xl bg-paper p-3 text-sm">
+              <article key={key} className="rounded-xl bg-linear-to-br from-rose-50 to-white p-3 text-sm ring-1 ring-rose-100">
                 <p className="font-semibold capitalize">{destination}</p>
                 {summary && summary.check_out > summary.check_in && <p className="mt-1 text-muted">{formatDate(summary.check_in)} {labels.to} {formatDate(summary.check_out)}</p>}
                 {summary && summary.check_out === summary.check_in && summary.basis && <p className="mt-1 text-muted">{labels.hotelReference} {formatDate(summary.check_in)}</p>}
@@ -573,21 +665,21 @@ export function TripResultView({ trip, onFillFollowup }: { trip: TripResponse; o
 
       <TripTotal trip={trip} />
 
-      <Section title={labels.dayWiseItinerary}>
-        {trip.itinerary_days.length === 0 ? <p className="text-sm text-muted">{labels.noItinerary}</p> : <ol className="space-y-4">{trip.itinerary_days.map((day) => <li key={`${day.day}-${day.date}`}><h4 className="font-semibold">{labels.day} {day.day} · {formatDate(day.date)} · {day.destination}</h4>{day.activities.length === 0 ? <p className="mt-1 text-sm text-muted">{labels.noActivities}</p> : <ul className="mt-2 space-y-2 border-l-2 border-teal/30 pl-4">{day.activities.map((activity, index) => <li key={`${index}-${activity.title}`} className="text-sm"><p className="font-medium">{activity.title}</p><p className="text-muted">{activity.location}</p>{(activity.starts_at || activity.ends_at) && <p className="text-xs text-muted">{activity.starts_at ? formatIndiaTime(activity.starts_at) : labels.notProvided} {labels.to} {activity.ends_at ? formatIndiaTime(activity.ends_at) : labels.notProvided}</p>}{activity.notes && <p className="mt-1 text-muted">{activity.notes}</p>}</li>)}</ul>}</li>)}</ol>}
+      <Section title={labels.dayWiseItinerary} tone="orange" icon={CalendarDays}>
+        {trip.itinerary_days.length === 0 ? <p className="text-sm text-muted">{labels.noItinerary}</p> : <ol className="space-y-4">{trip.itinerary_days.map((day) => <li key={`${day.day}-${day.date}`}><h4 className="flex flex-wrap items-center gap-2 font-semibold"><span className="rounded-full bg-orange-500 px-2.5 py-0.5 text-xs font-bold text-white">{labels.day} {day.day}</span><span>{formatDate(day.date)} · {day.destination}</span></h4>{day.activities.length === 0 ? <p className="mt-1 text-sm text-muted">{labels.noActivities}</p> : <ul className="mt-2 space-y-2 border-l-2 border-orange-200 pl-4">{day.activities.map((activity, index) => <li key={`${index}-${activity.title}`} className="text-sm"><p className="font-medium">{activity.title}</p><p className="text-muted">{activity.location}</p>{(activity.starts_at || activity.ends_at) && <p className="text-xs text-muted">{activity.starts_at ? formatIndiaTime(activity.starts_at) : labels.notProvided} {labels.to} {activity.ends_at ? formatIndiaTime(activity.ends_at) : labels.notProvided}</p>}{activity.notes && <p className="mt-1 text-muted">{activity.notes}</p>}</li>)}</ul>}</li>)}</ol>}
       </Section>
 
-      <Section title={labels.attractions}>
+      <Section title={labels.attractions} tone="pink" icon={Landmark}>
         {attractions.attractions.length === 0 && attractions.fallbacks.length === 0 && <p className="text-sm text-muted">{labels.noAttractions}</p>}
         <ul className="space-y-3">
-          {attractions.attractions.map((attraction) => <li key={`${attraction.destination}-${attraction.name}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{attraction.name}</p><p className="text-xs text-muted">{attraction.destination}{attraction.category ? ` · ${attraction.category}` : ''}</p><p className="mt-1 text-muted">{attraction.description}</p>{(attraction.entry_fee.amount != null || (attraction.entry_fee.amount_min != null && attraction.entry_fee.amount_max != null)) && <p className="mt-1">{labels.entryFee}: <Price quote={attraction.entry_fee} unavailable={labels.unavailable} /></p>}<div className="mt-2 flex flex-wrap gap-3"><ExternalLink href={attraction.source_url}>{labels.primarySource}</ExternalLink>{attraction.additional_source_urls.map((url, sourceIndex) => <ExternalLink key={url} href={url}>{labels.additionalSource} {sourceIndex + 1}</ExternalLink>)}</div></li>)}
+          {attractions.attractions.map((attraction) => <li key={`${attraction.destination}-${attraction.name}`} className="rounded-xl bg-linear-to-br from-pink-50 to-white p-3 text-sm ring-1 ring-pink-100"><p className="font-semibold">{attraction.name}</p><p className="text-xs text-muted">{attraction.destination}{attraction.category ? ` · ${attraction.category}` : ''}</p><p className="mt-1 text-muted">{attraction.description}</p>{(attraction.entry_fee.amount != null || (attraction.entry_fee.amount_min != null && attraction.entry_fee.amount_max != null)) && <p className="mt-1">{labels.entryFee}: <Price quote={attraction.entry_fee} unavailable={labels.unavailable} /></p>}<div className="mt-2 flex flex-wrap gap-3"><ExternalLink href={attraction.source_url}>{labels.primarySource}</ExternalLink>{attraction.additional_source_urls.map((url, sourceIndex) => <ExternalLink key={url} href={url}>{labels.additionalSource} {sourceIndex + 1}</ExternalLink>)}</div></li>)}
           {attractions.fallbacks.map((fallback) => <li key={fallback.destination} className="rounded-xl bg-paper p-3 text-sm text-muted">{labels.attractionUnavailablePrefix} {fallback.destination} {labels.attractionUnavailableSuffix}{fallback.reasonText ? ` (${fallback.reasonText})` : fallback.reason ? ` (${labels.sourceReason[fallback.reason]})` : ''}.</li>)}
         </ul>
       </Section>
 
-      {destinationTips.length > 0 && <Section title={labels.destinationTips}>
+      {destinationTips.length > 0 && <Section title={labels.destinationTips} tone="lime" icon={Lightbulb}>
         <p className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">{labels.curated}</p>
-        <ul className="space-y-3">{destinationTips.map((tip) => <li key={`${tip.title}-${tip.source_url}`} className="rounded-xl bg-paper p-3 text-sm"><p className="font-semibold">{tip.title}</p><p className="mt-1 text-muted">{tip.snippet}</p><p className="mt-2 text-xs text-muted">{labels.updated} {formatDate(tip.updated_at)} · <ExternalLink href={tip.source_url}>{labels.source}</ExternalLink></p></li>)}</ul>
+        <ul className="space-y-3">{destinationTips.map((tip) => <li key={`${tip.title}-${tip.source_url}`} className="rounded-xl bg-linear-to-br from-lime-50 to-white p-3 text-sm ring-1 ring-lime-100"><p className="font-semibold">{tip.title}</p><p className="mt-1 text-muted">{tip.snippet}</p><p className="mt-2 text-xs text-muted">{labels.updated} {formatDate(tip.updated_at)} · <ExternalLink href={tip.source_url}>{labels.source}</ExternalLink></p></li>)}</ul>
       </Section>}
 
     </div>

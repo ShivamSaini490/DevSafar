@@ -3,6 +3,8 @@ import { ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { Logo } from '../components/common/Logo.tsx'
+import { ThemeToggle } from '../components/common/ThemeToggle.tsx'
+import { useTheme } from '../hooks/useTheme.ts'
 
 interface AuthLayoutProps {
   headline: string
@@ -12,14 +14,18 @@ interface AuthLayoutProps {
 }
 
 export function AuthLayout({ headline, accent, intro, children }: AuthLayoutProps) {
+  const { theme, toggleTheme } = useTheme()
   return (
     <main className="flex min-h-svh flex-col bg-paper px-4 py-6 sm:px-8">
-      <div className="mx-auto flex w-full max-w-6xl items-center justify-between">
+      <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-3">
         <Logo className="text-ink-soft" />
-        <Link to="/" className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-teal">
-          <ArrowLeft className="size-4" aria-hidden="true" />
-          Back to home
-        </Link>
+        <div className="flex items-center gap-3">
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          <Link to="/" className="inline-flex items-center gap-1.5 text-sm font-medium text-muted hover:text-teal">
+            <ArrowLeft className="size-4" aria-hidden="true" />
+            Back to home
+          </Link>
+        </div>
       </div>
 
       <div className="mx-auto mt-6 grid w-full max-w-6xl flex-1 gap-6 lg:grid-cols-2 lg:items-stretch">

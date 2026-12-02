@@ -61,6 +61,73 @@ body {
   color: var(--color-ink);
 }
 
+/* New answers: each trip card unrolls from top to bottom, one after another.
+   Saved history (no .answer-animate) shows instantly. */
+@keyframes answer-card-wipe {
+  from {
+    opacity: 0;
+    clip-path: inset(0 0 100% 0 round 1rem);
+    transform: translateY(-8px);
+  }
+  60% {
+    opacity: 1;
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 0 0 0 round 1rem);
+    transform: translateY(0);
+  }
+}
+
+.answer-animate .trip-reveal > * {
+  animation: answer-card-wipe 0.7s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.answer-animate .trip-reveal > :nth-child(1) { animation-delay: 0.05s; }
+.answer-animate .trip-reveal > :nth-child(2) { animation-delay: 0.35s; }
+.answer-animate .trip-reveal > :nth-child(3) { animation-delay: 0.65s; }
+.answer-animate .trip-reveal > :nth-child(4) { animation-delay: 0.95s; }
+.answer-animate .trip-reveal > :nth-child(5) { animation-delay: 1.25s; }
+.answer-animate .trip-reveal > :nth-child(6) { animation-delay: 1.55s; }
+.answer-animate .trip-reveal > :nth-child(7) { animation-delay: 1.85s; }
+.answer-animate .trip-reveal > :nth-child(8) { animation-delay: 2.15s; }
+.answer-animate .trip-reveal > :nth-child(9) { animation-delay: 2.45s; }
+.answer-animate .trip-reveal > :nth-child(10) { animation-delay: 2.75s; }
+.answer-animate .trip-reveal > :nth-child(11) { animation-delay: 3.05s; }
+.answer-animate .trip-reveal > :nth-child(n + 12) { animation-delay: 3.35s; }
+
+/* Blinking cursor while the reply is typing. */
+@keyframes caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.typing-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.1em;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: var(--color-teal);
+  animation: caret-blink 0.9s steps(1) infinite;
+}
+
+/* Slim scrollbars for the saved-chat list and the chat column. */
+.sidebar-scroll,
+.chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-teal) 35%, transparent) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .answer-animate .trip-reveal > *,
+  .typing-caret {
+    animation: none;
+  }
+}
+
 .eyebrow {
   font-family: var(--font-mono);
   font-size: 0.75rem;
@@ -126,5 +193,127 @@ body {
   *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+
+/* ---------------------------------------------------------------
+   Night theme for the whole web app (toggle in every page header).
+   <html data-theme="dark"> swaps the colour variables, so components
+   follow without their own dark classes. --color-ink is NOT changed:
+   sections that are dark on purpose (bg-ink) stay dark.
+   --------------------------------------------------------------- */
+[data-theme='dark'] {
+  color-scheme: dark;
+  --surface: #0f1b26;
+  --color-ink-soft: #e2eaf1;
+  --color-paper: #142231;
+  --color-mint: #123433;
+  --color-line: #263a4b;
+  --color-muted: #94a7b8;
+  --color-teal: #0e98a6;
+  --color-teal-deep: #0a7682;
+  --color-ticket: #2a2416;
+  --color-teal-50: oklch(0.27 0.045 185);
+  --color-teal-100: oklch(0.34 0.06 185);
+  --color-teal-200: oklch(0.42 0.08 185);
+  --color-teal-800: oklch(0.86 0.09 185);
+  --color-teal-900: oklch(0.91 0.07 185);
+  --color-sky-50: oklch(0.27 0.045 237);
+  --color-sky-100: oklch(0.34 0.06 237);
+  --color-sky-200: oklch(0.42 0.08 237);
+  --color-sky-800: oklch(0.86 0.09 237);
+  --color-sky-900: oklch(0.91 0.07 237);
+  --color-violet-50: oklch(0.27 0.045 293);
+  --color-violet-100: oklch(0.34 0.06 293);
+  --color-violet-200: oklch(0.42 0.08 293);
+  --color-violet-800: oklch(0.86 0.09 293);
+  --color-violet-900: oklch(0.91 0.07 293);
+  --color-amber-50: oklch(0.27 0.045 75);
+  --color-amber-100: oklch(0.34 0.06 75);
+  --color-amber-200: oklch(0.42 0.08 75);
+  --color-amber-800: oklch(0.86 0.09 75);
+  --color-amber-900: oklch(0.91 0.07 75);
+  --color-rose-50: oklch(0.27 0.045 16);
+  --color-rose-100: oklch(0.34 0.06 16);
+  --color-rose-200: oklch(0.42 0.08 16);
+  --color-rose-800: oklch(0.86 0.09 16);
+  --color-rose-900: oklch(0.91 0.07 16);
+  --color-emerald-50: oklch(0.27 0.045 163);
+  --color-emerald-100: oklch(0.34 0.06 163);
+  --color-emerald-200: oklch(0.42 0.08 163);
+  --color-emerald-800: oklch(0.86 0.09 163);
+  --color-emerald-900: oklch(0.91 0.07 163);
+  --color-orange-50: oklch(0.27 0.045 47);
+  --color-orange-100: oklch(0.34 0.06 47);
+  --color-orange-200: oklch(0.42 0.08 47);
+  --color-orange-800: oklch(0.86 0.09 47);
+  --color-orange-900: oklch(0.91 0.07 47);
+  --color-pink-50: oklch(0.27 0.045 354);
+  --color-pink-100: oklch(0.34 0.06 354);
+  --color-pink-200: oklch(0.42 0.08 354);
+  --color-pink-800: oklch(0.86 0.09 354);
+  --color-pink-900: oklch(0.91 0.07 354);
+  --color-lime-50: oklch(0.27 0.045 131);
+  --color-lime-100: oklch(0.34 0.06 131);
+  --color-lime-200: oklch(0.42 0.08 131);
+  --color-lime-800: oklch(0.86 0.09 131);
+  --color-lime-900: oklch(0.91 0.07 131);
+  --color-indigo-50: oklch(0.27 0.045 277);
+  --color-indigo-100: oklch(0.34 0.06 277);
+  --color-indigo-200: oklch(0.42 0.08 277);
+  --color-indigo-800: oklch(0.86 0.09 277);
+  --color-indigo-900: oklch(0.91 0.07 277);
+  --color-red-50: oklch(0.27 0.045 25);
+  --color-red-100: oklch(0.34 0.06 25);
+  --color-red-200: oklch(0.42 0.08 25);
+  --color-red-800: oklch(0.86 0.09 25);
+  --color-red-900: oklch(0.91 0.07 25);
+}
+
+/* :where() keeps these at normal utility strength, so hover/focus colours still win. */
+@layer utilities {
+  :where([data-theme='dark']) .bg-white,
+  :where([data-theme='dark']) .hover\:bg-white:hover,
+  :where([data-theme='dark']) .group:hover .group-hover\:bg-white {
+    background-color: var(--surface);
+  }
+
+  :where([data-theme='dark']) .bg-white\/90 {
+    background-color: color-mix(in srgb, var(--surface) 90%, transparent);
+  }
+
+  :where([data-theme='dark']) .bg-white\/80 {
+    background-color: color-mix(in srgb, var(--surface) 80%, transparent);
+  }
+
+  :where([data-theme='dark']) .bg-white\/70 {
+    background-color: color-mix(in srgb, var(--surface) 70%, transparent);
+  }
+
+  :where([data-theme='dark']) .from-white {
+    --tw-gradient-from: var(--surface);
+  }
+
+  :where([data-theme='dark']) .to-white {
+    --tw-gradient-to: var(--surface);
+  }
+
+  /* Dark text on light chips becomes light text. */
+  :where([data-theme='dark']) .text-ink {
+    color: var(--color-ink-soft);
+  }
+
+  /* Teal text needs to be lighter to stay readable on dark backgrounds. */
+  :where([data-theme='dark']) .text-teal,
+  :where([data-theme='dark']) .hover\:text-teal:hover {
+    color: #4fd1d9;
+  }
+
+  :where([data-theme='dark']) .text-teal-deep {
+    color: #8be6e2;
+  }
+
+  :where([data-theme='dark']) .text-red-700 {
+    color: #fca5a5;
   }
 }

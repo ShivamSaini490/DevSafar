@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { Check } from 'lucide-react'
 import { useRef } from 'react'
+import { THEME_TEXT, useTheme } from '../../../hooks/useTheme.ts'
 import { CHAT_MODES } from '../content.ts'
 import { MOTION_OK, gsap, useGSAP } from '../motion/gsap.ts'
 import { useTilt } from '../motion/pointer.ts'
@@ -29,6 +30,8 @@ function ModeCard({ mode }: { mode: (typeof CHAT_MODES)[number] }) {
 
 export function ChatModes() {
   const rootRef = useRef<HTMLElement>(null)
+  const { theme } = useTheme()
+  const colors = THEME_TEXT[theme]
 
   useGSAP(
     () => {
@@ -37,12 +40,13 @@ export function ChatModes() {
         gsap.fromTo('.expiry-fill', { scaleX: 0 }, { scaleX: 1, ease: 'none', scrollTrigger })
         gsap.fromTo(
           '.expiry-tick',
-          { color: '#8ea0b0' },
-          { color: '#14293d', stagger: 0.14, ease: 'none', scrollTrigger },
+          { color: colors.faint },
+          { color: colors.strong, stagger: 0.14, ease: 'none', scrollTrigger },
         )
       })
     },
-    { scope: rootRef },
+    // Rebuild the colour animation when the day/night theme changes.
+    { scope: rootRef, dependencies: [theme], revertOnUpdate: true },
   )
 
   return (

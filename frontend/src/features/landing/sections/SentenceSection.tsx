@@ -1,4 +1,5 @@
 import { useRef } from 'react'
+import { THEME_TEXT, useTheme } from '../../../hooks/useTheme.ts'
 import { BoardingPass } from '../BoardingPass.tsx'
 import { buildSentence } from '../content.ts'
 import type { TripRoute } from '../geo.ts'
@@ -7,6 +8,8 @@ import { Reveal } from '../motion/Reveal.tsx'
 
 export function SentenceSection({ trip }: { trip: TripRoute }) {
   const rootRef = useRef<HTMLDivElement>(null)
+  const { theme } = useTheme()
+  const colors = THEME_TEXT[theme]
 
   useGSAP(
     () => {
@@ -32,8 +35,8 @@ export function SentenceSection({ trip }: { trip: TripRoute }) {
           timeline
             .fromTo(
               token,
-              { color: '#566a7c', backgroundSize: '0% 3px' },
-              { color: '#087f8c', backgroundSize: '100% 3px', duration: 0.5 },
+              { color: colors.muted, backgroundSize: '0% 3px' },
+              { color: colors.teal, backgroundSize: '100% 3px', duration: 0.5 },
               start,
             )
             .fromTo(field, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.15 }, start + 0.35)
@@ -43,7 +46,7 @@ export function SentenceSection({ trip }: { trip: TripRoute }) {
                 // The value lifts off the word it was read from and lands in its ticket field.
                 x: () => token.getBoundingClientRect().left - field.getBoundingClientRect().left,
                 y: () => token.getBoundingClientRect().top - field.getBoundingClientRect().top,
-                color: '#087f8c',
+                color: colors.teal,
                 duration: 0.8,
                 ease: 'power2.inOut',
               },
@@ -56,7 +59,8 @@ export function SentenceSection({ trip }: { trip: TripRoute }) {
           .to({}, { duration: 0.8 })
       })
     },
-    { scope: rootRef },
+    // Rebuild the colour animation when the day/night theme changes.
+    { scope: rootRef, dependencies: [theme], revertOnUpdate: true },
   )
 
   return (

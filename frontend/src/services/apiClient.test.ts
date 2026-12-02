@@ -115,6 +115,7 @@ describe('apiClient', () => {
 
   it('maps the requested common status messages', () => {
     expect(friendlyApiMessage(401)).toContain('sign in')
+    expect(friendlyApiMessage(401, undefined, 'invalid_credentials')).toBeNull()
     expect(friendlyApiMessage(403)).toContain('Refresh')
     expect(friendlyApiMessage(404)).toContain('no longer available')
     expect(friendlyApiMessage(409, undefined, 'planning_already_running')).toContain('already running')

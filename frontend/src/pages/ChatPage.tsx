@@ -2,6 +2,8 @@ import { ArrowLeft } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { Logo } from '../components/common/Logo.tsx'
+import { ThemeToggle } from '../components/common/ThemeToggle.tsx'
+import { useTheme } from '../hooks/useTheme.ts'
 import { ChatInput } from '../features/chat/components/ChatInput.tsx'
 import { ChatMessages } from '../features/chat/components/ChatMessages.tsx'
 import { ChatWelcome } from '../features/chat/components/ChatWelcome.tsx'
@@ -14,6 +16,7 @@ import { useAuth } from '../hooks/useAuth.ts'
 export function ChatPage() {
   const { conversationId } = useParams<{ conversationId: string }>()
   const { user, isCheckingSession } = useAuth()
+  const { theme, toggleTheme } = useTheme()
   const { messages, isSending, error, send } = useTemporaryChat()
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -28,6 +31,7 @@ export function ChatPage() {
       <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-line px-4 sm:px-8">
         <Logo className="text-ink-soft" />
         <nav aria-label="Chat" className="flex items-center gap-1.5 text-sm font-semibold">
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
           <Link to="/" className="inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-muted hover:text-teal">
             <ArrowLeft className="size-4" aria-hidden="true" />
             Home

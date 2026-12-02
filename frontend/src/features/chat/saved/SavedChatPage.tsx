@@ -2,6 +2,8 @@ import { ArrowLeft } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Logo } from '../../../components/common/Logo.tsx'
+import { ThemeToggle } from '../../../components/common/ThemeToggle.tsx'
+import { useTheme } from '../../../hooks/useTheme.ts'
 import { AccountMenu } from '../../account/AccountMenu.tsx'
 import { ProfileDialog } from '../../account/ProfileDialog.tsx'
 import { useAuth } from '../../../hooks/useAuth.ts'
@@ -16,6 +18,7 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
   const navigate = useNavigate()
   const { key: locationKey } = useLocation()
   const { user, isCheckingSession, logout } = useAuth()
+  const { theme, toggleTheme } = useTheme()
   const viewKey = `${user?.id ?? 'guest'}:${locationKey}`
   const {
     conversations,
@@ -83,6 +86,7 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
       <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-line px-4 sm:px-8">
         <Logo className="text-ink-soft" />
         <nav aria-label="Chat" className="flex items-center gap-1.5 text-sm font-semibold">
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
           <Link to="/" className="inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-muted hover:text-teal">
             <ArrowLeft className="size-4" aria-hidden="true" />
             Home
@@ -102,8 +106,9 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
 
       {showProfile && <ProfileDialog onClose={() => setShowProfile(false)} />}
 
-      <main className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto grid w-full max-w-7xl items-start gap-6 px-4 py-6 lg:grid-cols-[18rem_minmax(0,1fr)] lg:px-8">
+      {/* The sidebar stays fixed and scrolls its own list; only the chat column scrolls the answers. */}
+      <main className="min-h-0 flex-1">
+        <div className="mx-auto grid h-full w-full max-w-7xl grid-rows-[auto_minmax(0,1fr)] gap-4 px-4 pt-4 lg:grid-cols-[18rem_minmax(0,1fr)] lg:grid-rows-1 lg:gap-6 lg:px-8 lg:py-6">
           <SavedChatSidebar
             conversations={conversations}
             activeConversationId={activeConversation?.id ?? null}
@@ -111,7 +116,8 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
             onDelete={(conversationId) => void removeChat(conversationId)}
             onSelect={(conversationId) => { if (conversationId !== routeConversationId) openChat(conversationId) }}
           />
-          <section className={`flex min-w-0 flex-col rounded-3xl bg-white px-1 sm:px-4 ${isEmpty ? 'min-h-[32rem] justify-center' : ''}`}>
+          <div className="chat-scroll min-h-0 overflow-y-auto pb-6 lg:-my-6 lg:py-6">
+          <section className={`flex min-w-0 flex-col rounded-3xl bg-white px-1 sm:px-4 ${isEmpty ? 'min-h-full justify-center' : ''}`}>
             <div className="mx-auto w-full max-w-4xl">
               {needsSignIn && !isCheckingSession && (
                 <p role="alert" className="rounded-xl bg-red-50 px-4 py-3 text-sm text-red-800">
@@ -133,6 +139,7 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
               )}
             </div>
           </section>
+          </div>
         </div>
       </main>
 

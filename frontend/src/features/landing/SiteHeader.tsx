@@ -3,13 +3,16 @@ import { LogOut, Menu, X } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Logo } from '../../components/common/Logo.tsx'
+import { ThemeToggle } from '../../components/common/ThemeToggle.tsx'
 import { useAuth } from '../../hooks/useAuth.ts'
+import { useTheme } from '../../hooks/useTheme.ts'
 import { NAV_LINKS } from './content.ts'
 import { Magnetic } from './motion/Magnetic.tsx'
 import { scrollToSection } from './motion/scrollToSection.ts'
 
 export function SiteHeader() {
   const { user, logout } = useAuth()
+  const { theme, toggleTheme } = useTheme()
   const { scrollY } = useScroll()
   const [isScrolled, setIsScrolled] = useState(false)
   const [isMenuOpen, setIsMenuOpen] = useState(false)
@@ -73,6 +76,7 @@ export function SiteHeader() {
           </nav>
 
           <div className="flex items-center gap-1.5">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <div className="hidden items-center gap-1.5 sm:flex">{account}</div>
             <button
               type="button"
