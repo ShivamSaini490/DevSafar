@@ -26,36 +26,41 @@ def build_planning_node(
         if requirements is None:
             raise ValueError("Planning requires trip requirements")
         is_retry = bool(state["validation_errors"])
-        planning_now = now_provider()
-        route_legs = RouteService.build_route(
-            requirements,
-            state["route_options"],
-            use_stub_defaults=settings.maps_provider == "stub",
-            max_driving_hours_per_day=settings.max_driving_hours_per_day,
-            driving_latest_arrival_hour=settings.driving_latest_arrival_hour,
-            min_stay_hours_per_destination=settings.min_stay_hours_per_destination,
-            now=planning_now,
-        )
-        baseline_return_at: datetime | None = None
-        first_departure = route_legs[0].departure_at if route_legs else None
-        if (
-            requirements.start_date is not None
-            and first_departure is not None
-            and first_departure > at_india_time(requirements.start_date, hour=6)
-        ):
-            baseline_legs = RouteService.build_route(
+        planning_inputs = state.get("planning_inputs")
+        if planning_inputs is None:
+            planning_now = now_provider()
+            route_legs = RouteService.build_route(
                 requirements,
                 state["route_options"],
                 use_stub_defaults=settings.maps_provider == "stub",
                 max_driving_hours_per_day=settings.max_driving_hours_per_day,
                 driving_latest_arrival_hour=settings.driving_latest_arrival_hour,
                 min_stay_hours_per_destination=settings.min_stay_hours_per_destination,
-                now=at_india_time(requirements.start_date, hour=5),
+                now=planning_now,
             )
-            baseline_return_at = next(
-                (leg.arrival_at for leg in reversed(baseline_legs) if leg.arrival_at is not None),
-                None,
-            )
+            baseline_return_at: datetime | None = None
+            first_departure = route_legs[0].departure_at if route_legs else None
+            if (
+                requirements.start_date is not None
+                and first_departure is not None
+                and first_departure > at_india_time(requirements.start_date, hour=6)
+            ):
+                baseline_legs = RouteService.build_route(
+                    requirements,
+                    state["route_options"],
+                    use_stub_defaults=settings.maps_provider == "stub",
+                    max_driving_hours_per_day=settings.max_driving_hours_per_day,
+                    driving_latest_arrival_hour=settings.driving_latest_arrival_hour,
+                    min_stay_hours_per_destination=settings.min_stay_hours_per_destination,
+                    now=at_india_time(requirements.start_date, hour=5),
+                )
+                baseline_return_at = next(
+                    (leg.arrival_at for leg in reversed(baseline_legs)
+                     if leg.arrival_at is not None),
+                    None,
+                )
+            planning_inputs = (route_legs, baseline_return_at, planning_now)
+        route_legs, baseline_return_at, planning_now = planning_inputs
         fetched_at = state["fetched_at"]
         if fetched_at is None:
             raise ValueError("Planning requires fetched_at")
@@ -68,6 +73,7 @@ def build_planning_node(
         price_sources: list[DataSource] = []
         price_warnings: list[str] = []
         weather: list[WeatherForecast] = []
+        pricing_snapshot = state.get("pricing_snapshot")
         if price_engine is not None:
             focus = state.get("response_focus")
             previous = state["previous_trip"]
@@ -77,21 +83,26 @@ def build_planning_node(
                 and requirements.end_date == previous.requirements.end_date
                 and requirements.travelers == previous.requirements.travelers
             )
-            fare_plan, price_sources, price_warnings, weather = await price_engine.enrich_plan(
-                trip_id=state["trip_id"],
-                requirements=requirements,
-                plan=fare_plan,
-                persist_history=state["chat_mode"] != "temporary",
-                include_weather=focus is None,
-                previous_hotels=previous.hotels if reuse_stay and previous is not None else None,
-                transport_modes=list(requirements.preferred_modes) if focus == "mode" else None,
-            )
+            # Validation can loop over the same inputs. Keep the provider work and
+            # its provenance local to this run instead of searching or writing it again.
+            if pricing_snapshot is None or pricing_snapshot[0] != fare_plan:
+                enriched = await price_engine.enrich_plan(
+                    trip_id=state["trip_id"],
+                    requirements=requirements,
+                    plan=fare_plan,
+                    persist_history=state["chat_mode"] != "temporary",
+                    include_weather=focus is None,
+                    previous_hotels=previous.hotels if reuse_stay and previous is not None else None,
+                    transport_modes=list(requirements.preferred_modes) if focus == "mode" else None,
+                )
+                pricing_snapshot = (fare_plan, enriched)
+            fare_plan, price_sources, price_warnings, weather = pricing_snapshot[1]
             if reuse_stay and previous is not None:
                 weather = previous.weather
-                price_sources.extend(
+                price_sources = [*price_sources, *(
                     source for source in previous.data_sources
                     if source.name in {"serpapi_hotels", "weather"}
-                )
+                )]
             fare_plan = estimator.reselect_priced_plan(
                 fare_plan, requirements=requirements, road_legs=route_legs,
             )
@@ -133,17 +144,14 @@ def build_planning_node(
                 min_stay_hours_per_destination=settings.min_stay_hours_per_destination,
                 now=planning_now,
             )
+        recalculated_sources = {
+            "stub_transport", "stub_hotels", "distance_formula", "tier_assumption",
+            "configured_estimates", *(source.name for source in price_sources),
+        }
         provider_sources = [
             source
             for source in state["provider_sources"]
-            if source.name
-            not in {
-                "stub_transport",
-                "stub_hotels",
-                "distance_formula",
-                "tier_assumption",
-                "configured_estimates",
-            }
+            if source.name not in recalculated_sources
         ]
         provider_sources.extend(
             [
@@ -179,6 +187,8 @@ def build_planning_node(
         ):
             budget_warnings.append(message("notice.budget_exceeded", requirements.language))
         return {
+            "planning_inputs": planning_inputs,
+            "pricing_snapshot": pricing_snapshot,
             "route_options": fare_plan.route_legs,
             "transport_options": fare_plan.transport_options,
             "hotels": fare_plan.hotels,

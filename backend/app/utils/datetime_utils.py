@@ -34,6 +34,54 @@ _TIME_WITH_MERIDIEM_RE = re.compile(
     r"(?i)\b(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<daypart>am|pm)\b"
 )
 _TIME_24_HOUR_RE = re.compile(r"\b(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)\b")
+_MONTH_NAME_PATTERN = (
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?"
+)
+_DATE_PHRASE_PATTERN = (
+    rf"(?:\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTH_NAME_PATTERN})"
+    rf"(?:\s+\d{{4}})?|(?:{_MONTH_NAME_PATTERN})\s+\d{{1,2}}"
+    r"(?:st|nd|rd|th)?(?:\s+\d{4})?)"
+)
+_START_DATE_LOWER_BOUND_PATTERNS: tuple[tuple[re.Pattern[str], int, bool], ...] = (
+    (
+        re.compile(
+            rf"\bon\s+or\s+after\s+(?P<date>{_DATE_PHRASE_PATTERN})\b",
+            re.IGNORECASE,
+        ),
+        0,
+        False,
+    ),
+    (
+        re.compile(
+            rf"\bfrom\s+(?P<date>{_DATE_PHRASE_PATTERN})\s+onwards?\b",
+            re.IGNORECASE,
+        ),
+        0,
+        False,
+    ),
+    (
+        re.compile(
+            rf"\bafter\s+(?P<date>{_DATE_PHRASE_PATTERN})\b",
+            re.IGNORECASE,
+        ),
+        1,
+        False,
+    ),
+    (
+        re.compile(
+            rf"\b(?P<date>{_DATE_PHRASE_PATTERN})\s+(?:ke|k)\s+baad\b",
+            re.IGNORECASE,
+        ),
+        1,
+        True,
+    ),
+)
+_RETURN_CONTEXT_RE = re.compile(
+    r"\b(?:return|back|wapas|laut(?:na|unga|enge|kar)?)\b",
+    re.IGNORECASE,
+)
 
 
 def india_today() -> date:
@@ -93,6 +141,28 @@ def parse_lenient_date(
         candidate = parsed.replace(year=current_date.year)
         return _roll_forward_year(candidate, not_before=threshold)
     raise ValueError("Unsupported date format")
+
+
+def extract_start_date_lower_bound(value: str, *, current_date: date) -> date | None:
+    """Extract an explicit earliest trip start date from common English/Hinglish phrasing."""
+
+    for pattern, day_offset, check_following_context in _START_DATE_LOWER_BOUND_PATTERNS:
+        for match in pattern.finditer(value):
+            nearby_prefix = value[max(0, match.start() - 32) : match.start()]
+            nearby_suffix = value[match.end() : match.end() + 24]
+            if _RETURN_CONTEXT_RE.search(nearby_prefix) or (
+                check_following_context and _RETURN_CONTEXT_RE.search(nearby_suffix)
+            ):
+                continue
+            try:
+                parsed = parse_lenient_date(
+                    match.group("date"),
+                    current_date=current_date,
+                )
+            except ValueError:
+                continue
+            return parsed + timedelta(days=day_offset)
+    return None
 
 
 def parse_lenient_india_datetime(

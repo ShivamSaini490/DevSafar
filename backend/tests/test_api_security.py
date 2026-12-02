@@ -313,7 +313,7 @@ async def test_rate_limits_use_retry_after_standard_errors_and_admission_guards(
     )
     user_id = UUID((await client.get("/api/v1/users/me")).json()["id"])
     admission = PlanningAdmissionService(app.state.redis, settings)
-    active = await admission.admit_saved(user_id)
+    active = await admission.admit_saved(user_id, UUID(conversation.json()["id"]))
     already_running = await client.post(
         f"/api/v1/conversations/{conversation.json()['id']}/messages",
         json={"content": "Second active run"},

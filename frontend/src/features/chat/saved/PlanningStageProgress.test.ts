@@ -34,6 +34,15 @@ describe('PlanningStageProgress', () => {
     expect(html).not.toContain('aria-current')
   })
 
+  it('labels a planning provider timeout as limited live data', () => {
+    const html = renderToStaticMarkup(createElement(PlanningStageProgress, {
+      progress: { ...INITIAL_PLANNING_PROGRESS, intent: 'completed', research: 'completed', planning: 'degraded' },
+    }))
+    expect(html).toContain('Live data limited')
+    expect(html).not.toContain('Route data limited')
+    expect(html).toContain('3/5 finished')
+  })
+
   it('uses the stepper in place of the standard reply loader when supplied', () => {
     const html = renderToStaticMarkup(createElement(ChatMessages, {
       messages: [{ id: 'prompt', role: 'user', content: 'Plan a trip' }],

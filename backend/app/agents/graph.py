@@ -91,10 +91,11 @@ def _progress_node(stage: ProgressStage, node: Callable[[TravelState], Any]) -> 
                 },
             )
         status: ProgressStatus = "completed"
-        # Optional destination research can degrade independently of route research.
-        if stage == "research" and any(
-            source.name == "osrm" and source.status == "degraded"
-            for source in result.get("provider_sources", [])
+        if any(
+            source.status == "degraded" and (
+                stage == "research" and source.name == "osrm"
+                or stage == "planning" and source.reason == "timeout"
+            ) for source in result.get("provider_sources", [])
         ):
             status = "degraded"
         if callback is not None:

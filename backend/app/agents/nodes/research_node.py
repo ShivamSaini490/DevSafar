@@ -1,8 +1,8 @@
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from app.agents.state import TravelState
 from app.core.config import Settings
@@ -15,6 +15,7 @@ from app.schemas.transport import RouteLeg
 from app.schemas.trip import DestinationTip, canonical_place_name_for_comparison
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 
 def _mark_missing_route_data(sources: list[DataSource], legs: list[RouteLeg]) -> list[DataSource]:
@@ -39,8 +40,27 @@ def build_research_node(
         if requirements is None or fetched_at is None:
             raise ValueError("Research requires validated requirements and fetched_at")
         providers = provider_factory(fetched_at)
+        timed_out: set[str] = set()
+        timeout_seconds = min(15.0, settings.graph_timeout_seconds / 8)
+
+        async def bounded(source: str, operation: Awaitable[list[T]]) -> list[T]:
+            try:
+                async with asyncio.timeout(timeout_seconds):
+                    return await operation
+            except TimeoutError:
+                timed_out.add(source)
+                return []
+
+        def mark_timeouts(sources: list[DataSource]) -> list[DataSource]:
+            return [
+                source.model_copy(update={"status": "degraded", "reason": "timeout"})
+                if source.name in timed_out else source
+                for source in sources
+            ]
+
+        maps = bounded(providers.maps_source_name, providers.maps.route_legs(requirements))
         if state.get("response_focus") is not None:
-            route_legs = await providers.maps.route_legs(requirements)
+            route_legs = await maps
             previous = state["previous_trip"]
             sources = [
                 source for source in provider_sources(providers, fetched_at)
@@ -50,19 +70,22 @@ def build_research_node(
                 "route_options": route_legs,
                 "attractions": previous.attractions if previous else [],
                 "destination_knowledge": previous.destination_tips if previous else [],
-                "provider_sources": _mark_missing_route_data(sources, route_legs),
+                "provider_sources": mark_timeouts(_mark_missing_route_data(sources, route_legs)),
             }
         route_legs, transport, hotels, attractions, rag_results = await asyncio.gather(
-            providers.maps.route_legs(requirements),
-            providers.transport.options(requirements),
-            providers.hotels.options(requirements),
-            providers.places.attractions(requirements),
-            _retrieve_destination_knowledge(
+            maps,
+            bounded(
+                "osrm+fuel_formula" if providers.maps_source_name == "osrm" else "stub_transport",
+                providers.transport.options(requirements),
+            ),
+            bounded("stub_hotels", providers.hotels.options(requirements)),
+            bounded(providers.places_source_name, providers.places.attractions(requirements)),
+            bounded("rag", _retrieve_destination_knowledge(
                 settings=settings,
                 retriever=rag_retriever,
                 origin=requirements.origin,
                 destinations=requirements.destinations,
-            ),
+            )),
         )
         raw_provider_warnings = list(
             getattr(providers.places, "degradation_warnings", ())
@@ -131,7 +154,7 @@ def build_research_node(
             "attractions": attractions,
             "destination_knowledge": destination_tips,
             "external_call_counts": external_call_counts,
-            "provider_sources": sources,
+            "provider_sources": mark_timeouts(sources),
             "warnings": list(dict.fromkeys([*state["warnings"], *provider_warnings])),
         }
 

@@ -25,7 +25,11 @@ from app.schemas.trip import (
     TripType,
     TripTypeReason,
 )
-from app.utils.datetime_utils import as_india_time, india_now
+from app.utils.datetime_utils import (
+    as_india_time,
+    extract_start_date_lower_bound,
+    india_now,
+)
 
 TRAVELER_ASSUMPTION = "Travelers not specified; assuming 1."
 _PLACE_CHARACTER = re.compile(r"[A-Za-z\u0900-\u097f]")
@@ -266,6 +270,16 @@ def _apply_smart_intent(
     language = requirements.language
     blocking: list[Notice] = []
     notices: list[Notice] = []
+
+    explicit_start_lower_bound = extract_start_date_lower_bound(
+        user_prompt,
+        current_date=as_india_time(now).date(),
+    )
+    if explicit_start_lower_bound is not None and (
+        requirements.start_date is None
+        or requirements.start_date < explicit_start_lower_bound
+    ):
+        requirements.start_date = explicit_start_lower_bound
 
     if requirements.origin is None:
         blocking.append(_notice("missing_origin", language))

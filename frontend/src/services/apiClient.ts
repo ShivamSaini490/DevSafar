@@ -65,7 +65,7 @@ export function friendlyApiMessage(status: number, retryAfter?: number, code?: s
       return 'That saved chat or trip is no longer available.'
     case 409:
       return code === 'planning_already_running'
-        ? 'A trip plan is already running. Wait for it to finish before starting another.'
+        ? 'A trip plan is already running in this chat. Wait for it to finish before sending here again.'
         : null
     case 422:
       return 'Please check your trip details and try again.'

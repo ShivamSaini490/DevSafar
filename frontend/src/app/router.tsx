@@ -8,8 +8,7 @@ import { SignUpPage } from '../pages/SignUpPage.tsx'
 
 export const router = createBrowserRouter([
   { path: '/', element: <LandingPage /> },
-  { path: '/chat', element: <ChatPage /> },
-  { path: '/chat/:conversationId', element: <ChatPage /> },
+  { path: '/chat/:conversationId?', element: <ChatPage /> },
   { path: '/login', element: <SignInPage /> },
   { path: '/signup', element: <SignUpPage /> },
   { path: '/forgot-password', element: <ForgotPasswordPage /> },

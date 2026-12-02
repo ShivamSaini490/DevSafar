@@ -8,6 +8,9 @@ from app.core.config import Settings
 from app.core.security import utc_now
 from app.integrations.base import ProviderFailure, SafeProviderHttpClient
 
+WEATHERAPI_FORECAST_DAYS = 4
+OPEN_METEO_FORECAST_DAYS = 16
+
 
 class _LooseModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -48,11 +51,11 @@ class _WeatherApiResponse(_LooseModel):
 
 class _OpenMeteoDaily(_LooseModel):
     time: list[date]
-    temperature_2m_max: list[Decimal]
-    temperature_2m_min: list[Decimal]
+    temperature_2m_max: list[Decimal | None]
+    temperature_2m_min: list[Decimal | None]
     precipitation_sum: list[Decimal | None]
     precipitation_probability_max: list[int | None]
-    weather_code: list[int]
+    weather_code: list[int | None]
 
 
 class _OpenMeteoResponse(_LooseModel):
@@ -94,6 +97,14 @@ class WeatherProvider:
         destination: str,
         travel_date: date,
     ) -> WeatherProviderResult:
+        forecasts = await self.weatherapi_forecasts(destination=destination, dates=[travel_date])
+        if travel_date not in forecasts:
+            raise ProviderFailure("schema_mismatch", "WeatherAPI omitted requested forecast date")
+        return forecasts[travel_date]
+
+    async def weatherapi_forecasts(
+        self, *, destination: str, dates: list[date],
+    ) -> dict[date, WeatherProviderResult]:
         if not self.settings.weather_configured:
             raise ProviderFailure("request_error", "WeatherAPI is disabled or missing a key")
         assert self.settings.weather_api_key is not None
@@ -104,40 +115,36 @@ class WeatherProvider:
             params={
                 "key": key,
                 "q": destination,
-                "days": 4,
+                "days": WEATHERAPI_FORECAST_DAYS,
                 "aqi": "no",
                 "alerts": "no",
             },
             response_model=_WeatherApiResponse,
             secret_values=(key,),
         )
-        row = next(
-            (item for item in response.forecast.forecastday if item.date == travel_date),
-            None,
-        )
-        if row is None:
-            raise ProviderFailure("schema_mismatch", "WeatherAPI omitted requested forecast date")
         observed_at = (
             datetime.fromtimestamp(response.current.last_updated_epoch, tz=UTC)
             if response.current and response.current.last_updated_epoch is not None
             else utc_now()
         )
-        return WeatherProviderResult(
-            source=self.weatherapi_name,
-            observed_at=observed_at,
-            condition_key=_weatherapi_condition(row.day.condition.code),
-            temperature_min_c=row.day.mintemp_c,
-            temperature_max_c=row.day.maxtemp_c,
-            rain_chance_percent=row.day.daily_chance_of_rain,
-            precipitation_mm=row.day.totalprecip_mm,
-            current_temperature_c=response.current.temp_c if response.current else None,
-            current_precipitation_mm=response.current.precip_mm if response.current else None,
-            current_condition_key=(
-                _weatherapi_condition(response.current.condition.code)
-                if response.current and response.current.condition
-                else None
-            ),
-        )
+        return {
+            row.date: WeatherProviderResult(
+                source=self.weatherapi_name,
+                observed_at=observed_at,
+                condition_key=_weatherapi_condition(row.day.condition.code),
+                temperature_min_c=row.day.mintemp_c,
+                temperature_max_c=row.day.maxtemp_c,
+                rain_chance_percent=row.day.daily_chance_of_rain,
+                precipitation_mm=row.day.totalprecip_mm,
+                current_temperature_c=response.current.temp_c if response.current else None,
+                current_precipitation_mm=response.current.precip_mm if response.current else None,
+                current_condition_key=(
+                    _weatherapi_condition(response.current.condition.code)
+                    if response.current and response.current.condition else None
+                ),
+            )
+            for row in response.forecast.forecastday if row.date in dates
+        }
 
     async def weatherapi_history(
         self,
@@ -183,6 +190,18 @@ class WeatherProvider:
         longitude: Decimal,
         travel_date: date,
     ) -> WeatherProviderResult:
+        forecasts = await self.open_meteo_forecasts(
+            latitude=latitude, longitude=longitude, dates=[travel_date],
+        )
+        if travel_date not in forecasts:
+            raise ProviderFailure("schema_mismatch", "Open-Meteo omitted requested forecast date")
+        return forecasts[travel_date]
+
+    async def open_meteo_forecasts(
+        self, *, latitude: Decimal, longitude: Decimal, dates: list[date],
+    ) -> dict[date, WeatherProviderResult]:
+        if not dates:
+            return {}
         response = await self.open_meteo_http.get_json(
             provider=self.open_meteo_name,
             url=f"{self.settings.open_meteo_base_url}/v1/forecast",
@@ -193,8 +212,8 @@ class WeatherProvider:
                     "temperature_2m_max,temperature_2m_min,precipitation_sum,"
                     "precipitation_probability_max,weather_code"
                 ),
-                "past_days": 1,
-                "forecast_days": 4,
+                "start_date": min(dates).isoformat(),
+                "end_date": max(dates).isoformat(),
                 "timezone": "auto",
             },
             response_model=_OpenMeteoResponse,
@@ -210,22 +229,24 @@ class WeatherProvider:
         }
         if len(lengths) != 1:
             raise ProviderFailure("schema_mismatch", "Open-Meteo daily arrays did not align")
-        try:
-            index = daily.time.index(travel_date)
-        except ValueError:
-            raise ProviderFailure(
-                "schema_mismatch", "Open-Meteo omitted requested forecast date"
-            ) from None
-        return WeatherProviderResult(
-            source=self.open_meteo_name,
-            observed_at=utc_now(),
-            condition_key=_wmo_condition(daily.weather_code[index]),
-            temperature_min_c=daily.temperature_2m_min[index],
-            temperature_max_c=daily.temperature_2m_max[index],
-            rain_chance_percent=daily.precipitation_probability_max[index],
-            precipitation_mm=daily.precipitation_sum[index],
-            attribution="Weather data by Open-Meteo.com (CC BY 4.0)",
-        )
+        observed_at = utc_now()
+        forecasts: dict[date, WeatherProviderResult] = {}
+        for index, day in enumerate(daily.time):
+            minimum, maximum = daily.temperature_2m_min[index], daily.temperature_2m_max[index]
+            code = daily.weather_code[index]
+            if day not in dates or minimum is None or maximum is None or code is None:
+                continue
+            forecasts[day] = WeatherProviderResult(
+                source=self.open_meteo_name,
+                observed_at=observed_at,
+                condition_key=_wmo_condition(code),
+                temperature_min_c=minimum,
+                temperature_max_c=maximum,
+                rain_chance_percent=daily.precipitation_probability_max[index],
+                precipitation_mm=daily.precipitation_sum[index],
+                attribution="Weather data by Open-Meteo.com (CC BY 4.0)",
+            )
+        return forecasts
 
 
 def _weatherapi_condition(code: int) -> str:

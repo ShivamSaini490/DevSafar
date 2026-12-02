@@ -1,7 +1,9 @@
+import asyncio
 import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import Mock
 from uuid import uuid4
 
 import httpx
@@ -242,8 +244,7 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
                     },
                 },
             )
-        assert request.url.params["past_days"] == "1"
-        assert request.url.params["forecast_days"] == "4"
+        assert request.url.params["start_date"] == request.url.params["end_date"] == "2026-11-07"
         return httpx.Response(
             200,
             json={
@@ -284,17 +285,15 @@ async def test_weatherapi_and_open_meteo_contracts(settings: Settings) -> None:
     assert fallback.attribution and "CC BY 4.0" in fallback.attribution
 
 
-@pytest.mark.parametrize("trip_days", [1, 2, 3])
-def test_weather_report_dates_are_upcoming_for_any_trip_length(trip_days: int) -> None:
-    today = date(2026, 11, 7)
+@pytest.mark.parametrize("trip_days", [1, 3, 7])
+def test_weather_report_dates_cover_four_days_from_departure(trip_days: int) -> None:
+    start = date(2026, 12, 30)
     trip = TripRequirements(
-        destinations=["Delhi"], start_date=today, end_date=today + timedelta(days=trip_days - 1)
+        destinations=["Delhi"], start_date=start, end_date=start + timedelta(days=trip_days - 1)
     )
-    assert _weather_report_dates(trip, today=today) == [
-        date(2026, 11, 8),
-        date(2026, 11, 9),
-        date(2026, 11, 10),
-    ]
+    expected = [date(2026, 12, 30), date(2026, 12, 31), date(2027, 1, 1), date(2027, 1, 2)]
+    assert _weather_report_dates(trip) == expected
+    assert _weather_report_dates(trip, respect_end_date=True) == expected[:trip_days]
 
 
 def test_stale_snapshot_is_never_older_than_sixty_minutes() -> None:
@@ -579,11 +578,21 @@ async def test_bus_monthly_budget_blocks_call_and_uses_formula(
 
 
 class _FallbackWeather:
-    async def weatherapi_forecast(self, **_kwargs: object) -> WeatherProviderResult:
+    def __init__(self) -> None:
+        self.primary_requests: list[list[date]] = []
+        self.fallback_requests: list[list[date]] = []
+
+    async def weatherapi_forecasts(
+        self, *, dates: list[date], **_kwargs: object,
+    ) -> dict[date, WeatherProviderResult]:
+        self.primary_requests.append(dates)
         raise ProviderFailure("timeout", "fixture timeout")
 
-    async def open_meteo_forecast(self, **_kwargs: object) -> WeatherProviderResult:
-        return WeatherProviderResult(
+    async def open_meteo_forecasts(
+        self, *, dates: list[date], **_kwargs: object,
+    ) -> dict[date, WeatherProviderResult]:
+        self.fallback_requests.append(dates)
+        row = WeatherProviderResult(
             source="Open-Meteo",
             observed_at=datetime(2026, 11, 6, tzinfo=UTC),
             condition_key="clear",
@@ -593,10 +602,11 @@ class _FallbackWeather:
             precipitation_mm=Decimal("0"),
             attribution="Weather data by Open-Meteo.com (CC BY 4.0)",
         )
+        return dict.fromkeys(dates, row)
 
 
 @pytest.mark.asyncio
-async def test_weather_engine_upcoming_dates_and_open_meteo_fallback(
+async def test_weather_engine_uses_trip_dates_with_open_meteo_fallback(
     app: FastAPI,
     client: AsyncClient,
     settings: Settings,
@@ -612,21 +622,149 @@ async def test_weather_engine_upcoming_dates_and_open_meteo_fallback(
         weather_enabled=True,
         weather_api_key=SecretStr("fake"),
     )
+    provider = _FallbackWeather()
     engine = PriceEngine(
         configured,
         app.state.redis,
         app.state.db_session_factory,
-        weather=_FallbackWeather(),  # type: ignore[arg-type]
+        weather=provider,  # type: ignore[arg-type]
         geocode=geocode,
         now_provider=lambda: now,
     )
-    rows, tried, _warnings = await engine._enrich_weather(
-        TripRequirements(destinations=["Delhi"], start_date=now.date())
-    )
-    assert [row.date for row in rows] == [date(2026, 11, day) for day in (8, 9, 10)]
+    trip_dates = [date(2026, 11, day) for day in (7, 8, 9, 10)]
+    rows, tried, _warnings = await engine._enrich_weather(TripRequirements(
+        destinations=["Delhi"], start_date=trip_dates[0], end_date=trip_dates[0],
+    ))
+    assert [row.date for row in rows] == trip_dates
+    assert provider.primary_requests == [trip_dates]
+    assert provider.fallback_requests == [trip_dates]
     assert all(row.source == "Open-Meteo" for row in rows)
     assert all(row.status == "live_search_result" for row in rows)
     assert tried[-1] == "Open-Meteo"
+
+
+@pytest.mark.asyncio
+async def test_long_range_trip_weather_requests_exact_dates_from_open_meteo(
+    app: FastAPI, client: AsyncClient, settings: Settings,
+) -> None:
+    del client
+    requests: list[tuple[str, str]] = []
+
+    async def geocode(destination: str) -> GeoPoint:
+        assert destination == "Mau"
+        return GeoPoint(lat=Decimal("25.94"), lon=Decimal("83.56"))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.open-meteo.com"
+        requests.append((request.url.params["start_date"], request.url.params["end_date"]))
+        return httpx.Response(200, json={"daily": {
+            "time": ["2026-12-16", "2026-12-17"],
+            "temperature_2m_max": [25, 24],
+            "temperature_2m_min": [13, 12],
+            "precipitation_sum": [0, 0],
+            "precipitation_probability_max": [None, None],
+            "weather_code": [0, 0],
+        }})
+
+    configured = _settings(settings, weather_enabled=True, weather_api_key=SecretStr("fake"))
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
+        engine = PriceEngine(
+            configured,
+            app.state.redis,
+            app.state.db_session_factory,
+            weather=WeatherProvider(configured, _safe(http_client), _safe(http_client)),
+            geocode=geocode,
+            now_provider=lambda: datetime(2026, 12, 2, 6, tzinfo=UTC),
+        )
+        rows, tried, warnings = await engine._enrich_weather(TripRequirements(
+            destinations=["Mau"], start_date=date(2026, 12, 16), end_date=date(2026, 12, 16),
+        ))
+
+    assert requests == [("2026-12-16", "2026-12-17")]
+    assert [row.date.isoformat() for row in rows] == [
+        "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19",
+    ]
+    assert all(row.source == "Open-Meteo" and row.status == "live_search_result" for row in rows[:2])
+    assert all(row.status == "unavailable" for row in rows[2:])
+    assert all(row.rain_chance_percent is None for row in rows)
+    assert "WeatherAPI" not in tried
+    assert warnings and all(note == "Forecast not available that far ahead." for note in warnings)
+
+
+@pytest.mark.asyncio
+async def test_parallel_weather_runs_batch_once_per_provider_and_bound_slow_requests(
+    app: FastAPI, client: AsyncClient, settings: Settings,
+) -> None:
+    del client
+    primary_started: set[str] = set()
+    both_started = asyncio.Event()
+    requested_fallbacks: list[str] = []
+    provider = _FallbackWeather()
+
+    async def slow_primary(
+        *, destination: str, dates: list[date],
+    ) -> dict[date, WeatherProviderResult]:
+        assert destination not in primary_started
+        primary_started.add(destination)
+        provider.primary_requests.append(dates)
+        if len(primary_started) == 2:
+            both_started.set()
+        await asyncio.Future()
+        return {}
+
+    async def geocode(destination: str) -> GeoPoint:
+        assert both_started.is_set()
+        requested_fallbacks.append(destination)
+        return GeoPoint(lat=Decimal("28.61"), lon=Decimal("77.21"))
+
+    provider.weatherapi_forecasts = slow_primary  # type: ignore[method-assign,assignment]
+    departure = date(2026, 12, 2)
+    engine = PriceEngine(
+        _settings(settings, weather_enabled=True, weather_api_key=SecretStr("fake"),
+                  weather_timeout_seconds=0.1),
+        app.state.redis, app.state.db_session_factory,
+        weather=provider,  # type: ignore[arg-type]
+        geocode=geocode,
+        now_provider=lambda: datetime(2026, 12, 2, 6, tzinfo=UTC),
+    )
+    requirements = [TripRequirements(destinations=[city], start_date=departure)
+                    for city in ("Delhi", "Mau")]
+    async with asyncio.timeout(3):
+        results = await asyncio.gather(*(engine._enrich_weather(trip) for trip in requirements))
+        cached = await engine._enrich_weather(requirements[0])
+
+    days = [departure + timedelta(days=offset) for offset in range(4)]
+    assert provider.primary_requests == provider.fallback_requests == [days, days]
+    assert sorted(requested_fallbacks) == ["Delhi", "Mau"]
+    for rows, _, warnings in [*results, cached]:
+        assert [row.date for row in rows] == days
+        assert all(row.source == "Open-Meteo" and row.status == "live_search_result" for row in rows)
+        assert warnings == []
+    assert cached[1] == ["redis_cache"]
+
+
+@pytest.mark.asyncio
+async def test_trip_beyond_forecast_window_keeps_its_weather_date(settings: Settings) -> None:
+    provider = Mock(spec=WeatherProvider)
+    engine = PriceEngine(
+        _settings(settings, weather_enabled=True, weather_api_key=SecretStr("fake")),
+        Mock(),
+        Mock(),
+        weather=provider,
+        now_provider=lambda: datetime(2026, 12, 2, 6, tzinfo=UTC),
+    )
+    departure = date(2026, 12, 18)
+
+    rows, _, warnings = await engine._enrich_weather(
+        TripRequirements(destinations=["Mau"], start_date=departure),
+    )
+
+    assert [(row.date, row.status) for row in rows] == [
+        (departure + timedelta(days=offset), "unavailable") for offset in range(4)
+    ]
+    assert rows[0].temperature_min_c is None
+    assert rows[0].note == warnings[0] == "Forecast not available that far ahead."
+    assert provider.mock_calls == []
 
 
 def test_old_trip_json_loads_with_empty_weather(settings: Settings) -> None:

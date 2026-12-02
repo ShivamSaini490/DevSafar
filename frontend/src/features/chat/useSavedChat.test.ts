@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../services/apiClient.ts'
+import { conversationsApi } from '../../services/conversationsApi.ts'
+import { messagesApi } from '../../services/messagesApi.ts'
+import type { TripStreamEvent } from '../../services/tripStream.ts'
 import type { ChatMessage, Conversation } from '../../types/conversation.ts'
 import sampleTrip from '../../test-fixtures/trip.sample.json'
 import { isTripResponse } from '../../utils/tripResult.ts'
-import { loadInitialSavedChat, type SavedChatDependencies } from './useSavedChat.ts'
+import { createSavedChatRuns, loadInitialSavedChat, type SavedChatDependencies } from './useSavedChat.ts'
 
 const currentConversation: Conversation = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -93,5 +96,80 @@ describe('loadInitialSavedChat', () => {
     expect(result.messages.slice(0, 50)).toEqual(firstPage)
     expect(result.messages.at(-1)?.trip).toEqual(sampleTrip)
     expect(api.messages.list).toHaveBeenLastCalledWith(currentConversation.id, 50, 50)
+  })
+})
+
+describe('saved chat runs', () => {
+  function runFixture() {
+    const events = new Map<string, {
+      signal: AbortSignal
+      onEvent: (event: TripStreamEvent) => void
+      finish: (event: TripStreamEvent) => void
+    }>()
+    const userMessage = (id: string, content: string): ChatMessage => ({
+      id: `${id}-user`, conversation_id: id, role: 'user', content,
+      created_at: currentConversation.created_at, language: 'en',
+    })
+    const histories = new Map<string, ChatMessage[]>()
+    const postAsync = vi.fn(async (id: string, content: string) => {
+      const user_message = userMessage(id, content)
+      histories.set(id, [user_message, { ...user_message, id: `${id}-reply`, role: 'assistant', content: `Reply to ${id}` }])
+      return { user_message, trip_id: id, status: 'running' as const, events_url: id }
+    })
+    const runs = createSavedChatRuns({
+      conversationsApi: {
+        ...conversationsApi,
+        create: vi.fn().mockResolvedValue({ ...currentConversation, id: 'new-chat' }),
+        get: vi.fn(async (id: string) => ({ ...currentConversation, id })),
+      },
+      messagesApi: { ...messagesApi, postAsync, list: vi.fn(async (id: string) => histories.get(id) ?? []) },
+      readTripEventStream: ({ eventsUrl, signal, onEvent }) => new Promise((finish) => {
+        events.set(eventsUrl, { signal, onEvent, finish })
+      }),
+      pollTripResult: vi.fn(),
+    })
+    return { runs, events, postAsync }
+  }
+
+  it('tracks progress and replies independently when the second chat finishes first', async () => {
+    const { runs, events, postAsync } = runFixture()
+    const first = runs.send('first', 'unused', 'First prompt')
+    await vi.waitFor(() => expect(events.has('first')).toBe(true))
+    const second = runs.send('second', 'unused', 'Second prompt')
+    await runs.send('first', 'unused', 'Duplicate prompt')
+    await vi.waitFor(() => expect(events.has('second')).toBe(true))
+    expect(postAsync).toHaveBeenCalledTimes(2)
+
+    events.get('first')?.onEvent({ event: 'progress', stage: 'research', status: 'started', ts: '' })
+    expect(runs.getSnapshot().get('first')?.progress.research).toBe('started')
+    expect(runs.getSnapshot().get('second')?.progress.research).toBe('pending')
+    events.get('second')?.finish({ event: 'completed', trip_id: 'second' })
+    await second
+
+    expect(events.get('first')?.signal.aborted).toBe(false)
+    expect(runs.getSnapshot().get('first')?.isSending).toBe(true)
+    expect(runs.getSnapshot().get('second')?.history?.map((item) => item.content))
+      .toEqual(['Second prompt', 'Reply to second'])
+    events.get('first')?.finish({ event: 'completed', trip_id: 'first' })
+    await first
+    expect(runs.getSnapshot().get('first')?.history?.map((item) => item.content))
+      .toEqual(['First prompt', 'Reply to first'])
+  })
+
+  it('moves a draft run to its saved chat and keeps its failure local', async () => {
+    const { runs, events } = runFixture()
+    const created = vi.fn()
+    const draft = runs.send(null, 'draft:location', 'New trip prompt', created)
+    const other = runs.send('other', 'unused', 'Other trip prompt')
+    await vi.waitFor(() => expect(events.has('new-chat')).toBe(true))
+    expect(created).toHaveBeenCalledWith('new-chat')
+    expect(runs.getSnapshot().has('draft:location')).toBe(false)
+    expect(runs.getSnapshot().get('new-chat')?.userMessage?.content).toBe('New trip prompt')
+    events.get('new-chat')?.finish({ event: 'failed', code: 'test_failure', message: 'New trip failed' })
+    await draft
+    expect(runs.getSnapshot().get('new-chat')?.error).toEqual(new Error('New trip failed'))
+    expect(runs.getSnapshot().get('other')).toMatchObject({ isSending: true, error: undefined })
+    events.get('other')?.finish({ event: 'completed', trip_id: 'other' })
+    await other
   })
 })

@@ -27,7 +27,12 @@ from app.integrations.railradar_trains import (
 )
 from app.integrations.serpapi_flights import FlightProviderResult, SerpApiFlightsProvider
 from app.integrations.serpapi_hotels import SerpApiHotelsProvider
-from app.integrations.weather import WeatherProvider, WeatherProviderResult
+from app.integrations.weather import (
+    OPEN_METEO_FORECAST_DAYS,
+    WEATHERAPI_FORECAST_DAYS,
+    WeatherProvider,
+    WeatherProviderResult,
+)
 from app.repositories.price_history_repository import (
     PriceHistoryRepository,
     PriceHistoryWrite,
@@ -45,6 +50,7 @@ BookingBucket = Literal["same_day", "1_7_days", "8_30_days", "31_plus"]
 QUOTA_WARNING = message("notice.live_search_quota", "en")
 NO_MATCH_NOTE = message("price.no_matching_service", "en")
 T = TypeVar("T")
+PriceEnrichment = tuple[FareEstimatePlan, list[DataSource], list[str], list[WeatherForecast]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,13 +257,7 @@ class PriceEngine:
         return hotels
 
     async def lookup_weather(self, requirements: TripRequirements) -> list[WeatherForecast]:
-        start = requirements.start_date
-        if start is None:
-            return []
-        end = requirements.end_date or start
-        days = max(1, min(4, (end - start).days + 1))
-        dates = [start + timedelta(days=offset) for offset in range(days)]
-        rows, _, _ = await self._enrich_weather(requirements, report_dates=dates)
+        rows, _, _ = await self._enrich_weather(requirements, respect_end_date=True)
         return rows
 
     async def enrich_plan(
@@ -270,7 +270,7 @@ class PriceEngine:
         include_weather: bool = True,
         previous_hotels: list[HotelOption] | None = None,
         transport_modes: list[str] | None = None,
-    ) -> tuple[FareEstimatePlan, list[DataSource], list[str], list[WeatherForecast]]:
+    ) -> PriceEnrichment:
         flight_options = [item for item in plan.transport_options if item.mode == "flight"]
         train_options = [item for item in plan.transport_options if item.mode == "train"]
         bus_options = [item for item in plan.transport_options if item.mode == "bus"]
@@ -291,6 +291,7 @@ class PriceEngine:
                 options=flight_options,
                 persist_history=persist_history,
             ) if flights_enabled else reuse_rows(flight_options),
+            fallback=lambda: flight_options,
         )
         train_task = self._timed(
             "trains",
@@ -300,6 +301,7 @@ class PriceEngine:
                 options=train_options,
                 persist_history=persist_history,
             ) if trains_enabled else reuse_rows(train_options),
+            fallback=lambda: train_options,
         )
         bus_task = self._timed(
             "buses",
@@ -309,6 +311,7 @@ class PriceEngine:
                 options=bus_options,
                 persist_history=persist_history,
             ) if buses_enabled else reuse_rows(bus_options),
+            fallback=lambda: bus_options,
         )
         hotel_task = self._timed(
             "hotels",
@@ -318,9 +321,14 @@ class PriceEngine:
                 formulas=plan.hotels,
                 persist_history=persist_history,
             ),
+            fallback=lambda: plan.hotels,
         )
         weather_task = self._timed(
             "weather", self._enrich_weather(requirements) if include_weather else reuse_rows([]),
+            fallback=lambda: [
+                _unavailable_weather(city, day, self.now_provider(), requirements.language)
+                for city in requirements.destinations for day in _weather_report_dates(requirements)
+            ] if include_weather and self.settings.weather_enabled else [],
         )
         (
             (enriched_flights, flight_tried, warnings),
@@ -451,10 +459,18 @@ class PriceEngine:
             weather_rows,
         )
 
-    async def _timed(self, stage: str, operation: Awaitable[T]) -> T:
+    async def _timed(
+        self, stage: str, operation: Awaitable[tuple[list[T], list[str], list[str]]],
+        *, fallback: Callable[[], list[T]],
+    ) -> tuple[list[T], list[str], list[str]]:
         started = time.perf_counter()
         try:
-            return await operation
+            # Providers keep their own request/retry policy. The optional full-plan
+            # lookup has a shorter wall-clock budget, including queue and retry time.
+            async with asyncio.timeout(min(18.0, self.settings.graph_timeout_seconds * 0.15)):
+                return await operation
+        except TimeoutError:
+            return fallback(), ["live_failed:timeout"], []
         finally:
             logger.info(
                 "Price provider stage finished",
@@ -1020,7 +1036,7 @@ class PriceEngine:
         )
 
     async def _enrich_weather(
-        self, requirements: TripRequirements, *, report_dates: list[date] | None = None,
+        self, requirements: TripRequirements, *, respect_end_date: bool = False,
     ) -> tuple[list[WeatherForecast], list[str], list[str]]:
         if not requirements.destinations or requirements.start_date is None:
             return [], [], []
@@ -1029,112 +1045,108 @@ class PriceEngine:
 
         now = self.now_provider()
         today = now.astimezone(INDIA_TIME_ZONE).date()
+        language = requirements.language
+        dates = _weather_report_dates(requirements, respect_end_date=respect_end_date)
+        eligible = [day for day in dates if 0 <= (day - today).days < OPEN_METEO_FORECAST_DAYS]
 
-        async def resolve(
-            destination: str, travel_date: date
-        ) -> tuple[WeatherForecast, list[str], str | None]:
-            tried = ["redis_cache"]
-            days_ahead = (travel_date - today).days
-            if days_ahead < 0 or days_ahead > 3:
-                tried.append("live_empty:no_results")
-                return (
-                    _unavailable_weather(
-                        destination,
-                        travel_date,
-                        now,
-                        requirements.language,
-                        note=message("notice.weather_too_far", requirements.language),
-                    ),
-                    tried,
-                    message("notice.weather_too_far", requirements.language),
-                )
-            key = _weather_cache_key(destination, travel_date)
-            cached = await self._read_cache(key)
-            if cached is not None:
-                return (
-                    _weather_from_cache(cached, destination, travel_date, requirements.language),
-                    tried,
-                    None,
-                )
-            failure: str | None = None
-            if self.weather is not None and self.settings.weather_configured:
+        async def resolve(destination: str) -> tuple[list[WeatherForecast], list[str], list[str]]:
+            keys = {day: _weather_cache_key(destination, day) for day in eligible}
+            cache = await asyncio.gather(*(self._read_cache(key) for key in keys.values()))
+            forecasts = {
+                day: _weather_from_cache(cached, destination, day, language)
+                for day, cached in zip(keys, cache, strict=True) if cached is not None
+            }
+            tried = ["redis_cache"] if eligible else []
+            warnings: list[str] = []
+            failure = "provider_error"
+            live: dict[date, WeatherProviderResult] = {}
+            near = [day for day in eligible if day not in forecasts
+                    and (day - today).days < WEATHERAPI_FORECAST_DAYS]
+            if near and self.weather is not None and self.settings.weather_configured:
                 tried.append("WeatherAPI")
                 try:
-                    result = await self.weather.weatherapi_forecast(
-                        destination=destination,
-                        travel_date=travel_date,
-                    )
+                    async with asyncio.timeout(self.settings.weather_timeout_seconds):
+                        live = await self.weather.weatherapi_forecasts(
+                            destination=destination, dates=near,
+                        )
                 except ProviderFailure as exc:
                     failure = exc.code
+                except TimeoutError:
+                    failure = "timeout"
                 else:
-                    row = _weather_row(result, destination, travel_date, requirements.language)
-                    await self._write_cache(
-                        key, _weather_to_cache(result), ttl=self.settings.weather_cache_ttl_seconds
-                    )
-                    if result.current_temperature_c is not None:
-                        await self._write_cache(
-                            _weather_current_cache_key(destination),
-                            _current_weather_to_cache(result),
-                            ttl=3600,
-                        )
-                    return row, tried, None
-            else:
+                    if len(live) < len(near):
+                        failure = "schema_mismatch"
+            elif self.weather is None or not self.settings.weather_configured:
                 failure = "disabled_or_missing_key"
-            if self.weather is not None and self.geocode is not None:
-                point = await self.geocode(destination)
-                if point is not None:
-                    tried.append("Open-Meteo")
-                    try:
-                        result = await self.weather.open_meteo_forecast(
-                            latitude=point.lat,
-                            longitude=point.lon,
-                            travel_date=travel_date,
-                        )
-                    except ProviderFailure as exc:
-                        failure = exc.code
-                    else:
-                        row = _weather_row(result, destination, travel_date, requirements.language)
-                        await self._write_cache(
-                            key,
-                            _weather_to_cache(result),
-                            ttl=self.settings.weather_cache_ttl_seconds,
-                        )
-                        return row, tried, None
-            if travel_date == today:
+
+            missing = [day for day in eligible if day not in forecasts and day not in live]
+            if missing and self.weather is not None and self.geocode is not None:
+                try:
+                    async with asyncio.timeout(self.settings.weather_timeout_seconds):
+                        point = await self.geocode(destination)
+                        if point is not None:
+                            tried.append("Open-Meteo")
+                            fallback = await self.weather.open_meteo_forecasts(
+                                latitude=point.lat, longitude=point.lon, dates=missing,
+                            )
+                            live.update(fallback)
+                            if len(fallback) < len(missing):
+                                failure = "schema_mismatch"
+                except ProviderFailure as exc:
+                    failure = exc.code
+                except TimeoutError:
+                    failure = "timeout"
+
+            forecasts.update({
+                day: _weather_row(result, destination, day, language) for day, result in live.items()
+            })
+            writes = [
+                self._write_cache(keys[day], _weather_to_cache(result),
+                                  ttl=self.settings.weather_cache_ttl_seconds)
+                for day, result in live.items()
+            ]
+            current = next((result for result in live.values()
+                            if result.current_temperature_c is not None), None)
+            if current is not None:
+                writes.append(self._write_cache(
+                    _weather_current_cache_key(destination), _current_weather_to_cache(current),
+                    ttl=3600,
+                ))
+            await asyncio.gather(*writes)
+
+            if today in keys and today not in forecasts:
                 snapshot = await self._read_cache(_weather_current_cache_key(destination))
                 stale = _stale_weather_from_cache(
-                    snapshot,
-                    destination=destination,
-                    travel_date=travel_date,
-                    now=now,
-                    language=requirements.language,
+                    snapshot, destination=destination, travel_date=today, now=now, language=language,
                 )
                 if stale is not None:
-                    return (
-                        stale,
-                        tried,
-                        message("notice.weather_stale", requirements.language),
-                    )
-            tried.append(f"live_failed:{failure or 'provider_error'}")
+                    forecasts[today] = stale
+                    warnings.append(message("notice.weather_stale", language))
+
+            if any(day not in forecasts for day in eligible):
+                tried.append(f"live_failed:{failure}")
+            if len(eligible) < len(dates):
+                tried.append("live_empty:no_results")
+                note = message("notice.weather_too_far", language)
+                warnings.append(note)
+                for day in dates:
+                    if day not in keys:
+                        forecasts[day] = _unavailable_weather(
+                            destination, day, now, language, note=note,
+                        )
             return (
-                _unavailable_weather(destination, travel_date, now, requirements.language),
-                tried,
-                None,
+                [forecasts[day] if day in forecasts else
+                 _unavailable_weather(destination, day, now, language) for day in dates],
+                tried, warnings,
             )
 
-        dates = report_dates if report_dates is not None else _weather_report_dates(requirements, today=today)
-        rows = await asyncio.gather(
-            *(
-                resolve(destination, report_date)
-                for destination in requirements.destinations
-                for report_date in dates
-            )
-        )
+        rows = await asyncio.gather(*(resolve(destination) for destination in requirements.destinations))
         return (
-            [row[0] for row in rows],
+            [item for row in rows for item in row[0]],
             [item for row in rows for item in row[1]],
-            [row[2] for row in rows if row[2]],
+            [item for row in rows for item in row[2]],
         )
+
     async def _enrich_hotels(
         self,
         *,
@@ -1786,10 +1798,17 @@ class PriceEngine:
         )
 
 
-def _weather_report_dates(requirements: TripRequirements, *, today: date) -> list[date]:
-    if requirements.start_date is None:
+def _weather_report_dates(
+    requirements: TripRequirements, *, respect_end_date: bool = False,
+) -> list[date]:
+    start = requirements.start_date
+    if start is None:
         return []
-    return [today + timedelta(days=offset) for offset in (1, 2, 3)]
+    # A trip report always covers departure and the next three calendar days.
+    # Standalone weather lookups use the explicitly requested range instead.
+    end = (requirements.end_date or start) if respect_end_date else date.max
+    days = max(1, min(4, (end - start).days + 1))
+    return [start + timedelta(days=offset) for offset in range(days)]
 
 
 def _price_leg_dates(requirements: TripRequirements, leg_count: int) -> list[date]:

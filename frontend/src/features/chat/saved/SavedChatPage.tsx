@@ -1,6 +1,6 @@
 import { ArrowLeft } from 'lucide-react'
-import { useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Logo } from '../../../components/common/Logo.tsx'
 import { AccountMenu } from '../../account/AccountMenu.tsx'
 import { ProfileDialog } from '../../account/ProfileDialog.tsx'
@@ -14,7 +14,9 @@ import { SavedChatSidebar } from './SavedChatSidebar.tsx'
 
 export function SavedChatPage({ routeConversationId }: { routeConversationId?: string }) {
   const navigate = useNavigate()
+  const { key: locationKey } = useLocation()
   const { user, isCheckingSession, logout } = useAuth()
+  const viewKey = `${user?.id ?? 'guest'}:${locationKey}`
   const {
     conversations,
     activeConversation,
@@ -24,29 +26,38 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
     isSending,
     error,
     needsSignIn,
-    startNewChat,
     deleteConversation,
     clearAllConversations,
     send,
-  } = useSavedChat(routeConversationId, user?.id)
+  } = useSavedChat(routeConversationId, user?.id, `draft:${locationKey}`)
   const [draft, setDraft] = useState('')
   const [showProfile, setShowProfile] = useState(false)
   const [isClearing, setIsClearing] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const currentLocation = useRef<string | null>(null)
   const isEmpty = messages.length === 0 && !error && !isSending
   const isLoading = isCheckingSession || isLoadingChat
 
-  function newChat() {
+  useLayoutEffect(() => {
+    currentLocation.current = viewKey
+    return () => { currentLocation.current = null }
+  }, [viewKey])
+
+  function openChat(conversationId?: string | null, replace = false) {
+    currentLocation.current = null
     setDraft('')
-    startNewChat()
-    if (routeConversationId) navigate('/chat')
+    navigate(conversationId ? `/chat/${conversationId}` : '/chat', { replace })
   }
 
-  async function submitMessage(text: string) {
-    const conversationId = await send(text)
-    if (conversationId && conversationId !== routeConversationId) {
-      navigate(`/chat/${conversationId}`, { replace: true })
-    }
+  function submitMessage(text: string) {
+    void send(text, (conversationId) => {
+      if (currentLocation.current === viewKey) openChat(conversationId, true)
+    })
+  }
+
+  async function removeChat(conversationId: string) {
+    const next = await deleteConversation(conversationId)
+    if (next !== undefined && currentLocation.current === viewKey) openChat(next, true)
   }
 
   function fillComposer(prompt: string) {
@@ -59,8 +70,7 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
     setIsClearing(true)
     try {
       await clearAllConversations()
-      setDraft('')
-      navigate('/chat', { replace: true })
+      openChat(null, true)
     } catch {
       // The chat hook already exposes a user-facing error in the page.
     } finally {
@@ -97,12 +107,9 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
           <SavedChatSidebar
             conversations={conversations}
             activeConversationId={activeConversation?.id ?? null}
-            onCreate={newChat}
-            onDelete={(conversationId) => void deleteConversation(conversationId)}
-            onSelect={(conversationId) => {
-              setDraft('')
-              navigate(`/chat/${conversationId}`)
-            }}
+            onCreate={() => openChat()}
+            onDelete={(conversationId) => void removeChat(conversationId)}
+            onSelect={(conversationId) => { if (conversationId !== routeConversationId) openChat(conversationId) }}
           />
           <section className={`flex min-w-0 flex-col rounded-3xl bg-white px-1 sm:px-4 ${isEmpty ? 'min-h-[32rem] justify-center' : ''}`}>
             <div className="mx-auto w-full max-w-4xl">
@@ -136,8 +143,8 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
             <ChatInput
               value={draft}
               onChange={setDraft}
-              onSubmit={(text) => void submitMessage(text)}
-              disabled={isLoading || isSending || !user || needsSignIn}
+              onSubmit={submitMessage}
+              disabled={isLoading || isSending || isClearing || !user || needsSignIn}
               inputRef={inputRef}
             />
           </div>

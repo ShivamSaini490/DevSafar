@@ -225,12 +225,34 @@ describe('trip result helpers', () => {
     expect(rows[0].links).toHaveLength(2)
   })
 
-  it('shows only dates after today in India when reopening a saved trip', () => {
+  it('shows the remaining trip weather window when reopening a saved trip', () => {
     const trip = fixtureTrip()
     const now = new Date('2026-11-10T19:00:00Z')
-    expect(upcomingWeather(trip, now).map((forecast) => forecast.date)).toEqual(['2026-11-12'])
-    expect(upcomingWeather(trip, new Date('2026-11-12T00:00:00Z'))).toEqual([])
+    trip.weather.push({ ...trip.weather[0], date: '2026-11-13' }, { ...trip.weather[0], date: '2026-11-14' })
+    expect(upcomingWeather(trip, now).map((forecast) => forecast.date)).toEqual(['2026-11-11', '2026-11-12', '2026-11-13'])
+    expect(upcomingWeather(trip, new Date('2026-11-14T00:00:00Z'))).toEqual([])
     expect(upcomingWeather(minimalTrip(), now)).toEqual([])
+  })
+
+  it('shows departure and the next three calendar days for a one-day trip across New Year', () => {
+    const trip = fixtureTrip()
+    trip.requirements.start_date = trip.requirements.end_date = '2026-12-30'
+    const dates = ['2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03']
+    trip.weather = dates.map((date) => ({ ...trip.weather[0], date }))
+
+    expect(upcomingWeather(trip, new Date('2026-12-29T18:30:00Z')).map(({ date }) => date)).toEqual(dates.slice(1, 5))
+  })
+
+  it('ignores old tomorrow-based rows and keeps unavailable weather dated to the trip', () => {
+    const trip = fixtureTrip()
+    trip.requirements.start_date = '2026-12-16'
+    trip.requirements.end_date = null
+    const now = new Date('2026-12-02T06:00:00Z')
+    const tripDay = { ...trip.weather[2], date: '2026-12-16' }
+    trip.weather = ['2026-12-03', '2026-12-04', '2026-12-05'].map((date) => ({ ...trip.weather[0], date }))
+    expect(upcomingWeather(trip, now)).toEqual([])
+    trip.weather.push(tripDay)
+    expect(upcomingWeather(trip, now)).toEqual([tripDay])
   })
 
   it('accepts the complete backend JSON fixture and exposes its nested contract', () => {

@@ -41,7 +41,9 @@ export function PlanningStageProgress({ progress }: { progress: PlanningProgress
           const completed = status === 'completed'
           const partial = status === 'degraded'
           const previous = STAGES[index - 1]
-          const statusLabel = isCurrent && status === 'pending' ? 'Up next' : STATUS_LABEL[status]
+          const statusLabel = partial && stage.key === 'planning'
+            ? 'Live data limited'
+            : isCurrent && status === 'pending' ? 'Up next' : STATUS_LABEL[status]
 
           return (
             <li key={stage.key} aria-current={isCurrent ? 'step' : undefined} className="relative flex min-w-0 flex-col items-center text-center">

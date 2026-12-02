@@ -32,6 +32,7 @@ from app.models.itinerary import Itinerary
 from app.models.message import Message
 from app.models.trip import Trip
 from app.rag.retriever import RetrievalResult
+from app.schemas.trip import TripRequirements
 from app.services.planning_service import PlanningStreamStore
 from app.services.price_engine import PriceEngine
 
@@ -195,6 +196,154 @@ async def test_sync_saved_mode_remains_unchanged(
     assert response.status_code == 201
     assert response.json()["trip"]["status"] == "completed"
     assert "events_url" not in response.json()
+
+
+@pytest.mark.asyncio
+async def test_saved_chats_run_in_parallel_and_save_replies_to_their_own_history(
+    app: FastAPI, client: AsyncClient, valid_signup: dict[str, str],
+) -> None:
+    await _signup_login(client, valid_signup)
+    first_chat, second_chat = await _conversation(client), await _conversation(client)
+    entered: asyncio.Queue[str] = asyncio.Queue()
+    releases = {chat: asyncio.Event() for chat in (first_chat, second_chat)}
+    planner = app.state.trip_planner
+
+    async def wait_before_planning(**kwargs: Any) -> Any:
+        chat = str(kwargs["conversation_id"])
+        entered.put_nowait(chat)
+        await releases[chat].wait()
+        return await planner.run(**kwargs)
+
+    app.state.trip_planner = Mock(run=wait_before_planning)
+
+    async def send(chat: str, content: str) -> Any:
+        return await client.post(
+            f"/api/v1/conversations/{chat}/messages?async=true",
+            json={"content": content}, headers=_csrf_headers(client),
+        )
+
+    async with asyncio.TaskGroup() as group:
+        try:
+            first = group.create_task(send(first_chat, "First chat trip"))
+            assert await asyncio.wait_for(entered.get(), timeout=5) == first_chat
+
+            duplicate = await send(first_chat, "Duplicate while pending")
+            assert duplicate.status_code == 409
+            assert duplicate.json()["error"]["code"] == "planning_already_running"
+
+            second = group.create_task(send(second_chat, "Second chat trip"))
+            assert await asyncio.wait_for(entered.get(), timeout=5) == second_chat
+            releases[second_chat].set()
+            second_response = await asyncio.wait_for(second, timeout=5)
+            assert second_response.status_code == 202
+            assert not first.done()
+        finally:
+            for release in releases.values():
+                release.set()
+
+    first_response = first.result()
+    assert first_response.status_code == 202
+    assert first_response.json()["trip_id"] != second_response.json()["trip_id"]
+    for chat, result, prompt in (
+        (first_chat, first_response, "First chat trip"),
+        (second_chat, second_response, "Second chat trip"),
+    ):
+        stream = await client.get(result.json()["events_url"])
+        assert _sse_events(stream.text)[-1][1]["event"] == "completed"
+        history = (await client.get(f"/api/v1/conversations/{chat}/messages")).json()
+        assert [message["role"] for message in history] == ["user", "assistant"]
+        assert history[0]["content"] == prompt
+        assert all(message["conversation_id"] == chat for message in history)
+
+
+@pytest.mark.asyncio
+async def test_parallel_saved_chats_finish_when_research_and_bus_search_stall(
+    app: FastAPI, client: AsyncClient, valid_signup: dict[str, str], settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _signup_login(client, valid_signup)
+    chats = [await _conversation(client) for _ in range(2)]
+    started_places: list[str] = []
+    cancelled_places: list[str] = []
+    started_buses: list[UUID] = []
+    cancelled_buses: list[UUID] = []
+    both_researching = asyncio.Event()
+    both_pricing = asyncio.Event()
+
+    async def intent(*, user_prompt: str, **_kwargs: Any) -> TripRequirements:
+        origin, destination = ("Mathura", "Agra") if "Mathura" in user_prompt else (
+            "Delhi", "Haridwar",
+        )
+        return TripRequirements(
+            origin=origin, destinations=[destination], budget=1 if destination == "Agra" else None,
+        )
+
+    async def slow_places(requirements: TripRequirements) -> Any:
+        city = requirements.destinations[0]
+        started_places.append(city)
+        if len(started_places) == 2 and not cancelled_places:
+            both_researching.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled_places.append(city)
+
+    async def slow_buses(*, trip_id: UUID, **_kwargs: Any) -> Any:
+        started_buses.append(trip_id)
+        if len(started_buses) == 2 and not cancelled_buses:
+            both_pricing.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled_buses.append(trip_id)
+
+    def providers(now: datetime) -> ProviderBundle:
+        return ProviderBundle.stubs(now).with_places(
+            Mock(attractions=slow_places, degradation_reason="provider_error", degradation_warnings=[]),
+            source_name="tavily",
+        )
+
+    now = datetime(2026, 12, 2, 8, tzinfo=UTC)
+    configured = settings.model_copy(update={"graph_timeout_seconds": 2.0, "maps_provider": "stub"})
+    prices = PriceEngine(
+        configured, app.state.redis, app.state.db_session_factory, now_provider=lambda: now,
+    )
+    monkeypatch.setattr(prices, "_enrich_buses", slow_buses)
+    app.state.trip_planner = LangGraphTripPlanner(
+        configured, intent_model=Mock(extract_requirements=intent),
+        provider_factory=providers, price_engine=prices, now_provider=lambda: now,
+    )
+
+    prompts = ["mujhe Mathura se Agra jana hai kl", "Plan a trip from Delhi to Haridwar tomorrow"]
+    async with asyncio.timeout(5):
+        replies = await asyncio.gather(*(
+            client.post(f"/api/v1/conversations/{chat}/messages?async=true",
+                        json={"content": prompt}, headers=_csrf_headers(client))
+            for chat, prompt in zip(chats, prompts, strict=True)
+        ))
+
+    assert both_researching.is_set() and both_pricing.is_set()
+    assert sorted(cancelled_places) == ["Agra", "Haridwar"]
+    assert sorted(started_buses) == sorted(cancelled_buses)
+    assert len(set(started_buses)) == len(started_buses) == 2
+    for reply, chat, destination in zip(replies, chats, ["Agra", "Haridwar"], strict=True):
+        assert reply.status_code == 202
+        event_response = await client.get(reply.json()["events_url"])
+        events = [event for _, event in _sse_events(event_response.text)]
+        assert events[-1]["event"] == "completed"
+        assert any(e.get("stage") == "planning" and e.get("status") == "degraded" for e in events)
+        history = (await client.get(f"/api/v1/conversations/{chat}/messages")).json()
+        trip = history[-1]["trip"]
+        assert trip["requirements"]["destinations"] == [destination]
+        assert trip["requirements"]["start_date"] == "2026-12-03"
+        assert trip["route_legs"] and trip["transport_options"]
+        sources = {item["name"]: item for item in trip["data_sources"]}
+        assert len(sources) == len(trip["data_sources"])
+        assert sources["tavily"]["reason"] == sources["apify_redbus"]["reason"] == "timeout"
+        assert all(option["price"]["price_type"] != "live_quote" for option in trip["transport_options"])
+        if destination == "Agra":
+            assert trip["feasible"] is False
+            assert sum(e.get("stage") == "planning" and e.get("status") == "started" for e in events) > 1
 
 
 @pytest.mark.asyncio
@@ -696,9 +845,10 @@ async def test_planning_hourly_daily_and_concurrency_limits(
     redis = create_redis_client(configured)
     admission = PlanningAdmissionService(redis, configured)
     user_id = uuid4()
-    first = await admission.admit_saved(user_id)
+    first_chat, second_chat = uuid4(), uuid4()
+    first = await admission.admit_saved(user_id, first_chat)
     with pytest.raises(AppError) as active_error:
-        await admission.admit_saved(user_id)
+        await admission.admit_saved(user_id, first_chat)
     assert active_error.value.status_code == 409
 
     with pytest.raises(AppError) as capacity_error:
@@ -711,7 +861,7 @@ async def test_planning_hourly_daily_and_concurrency_limits(
     await first.release()
 
     with pytest.raises(AppError) as quota_error:
-        await admission.admit_saved(user_id)
+        await admission.admit_saved(user_id, second_chat)
     assert quota_error.value.status_code == 429
     assert int(quota_error.value.headers["Retry-After"]) > 0
     await redis.aclose()

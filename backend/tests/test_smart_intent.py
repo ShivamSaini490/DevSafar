@@ -248,6 +248,105 @@ async def test_implied_trip_request_runs_planning_for_tomorrow(settings: Setting
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prompt", "model_start_date", "expected_start_date"),
+    [
+        (
+            "plan a trip for me from hyderabad to mau after 15th December",
+            None,
+            date(2026, 12, 16),
+        ),
+        (
+            "plan a trip for me from hyderabad to mau after 15th December",
+            "2026-12-09",
+            date(2026, 12, 16),
+        ),
+        (
+            "15th December ke baad Hyderabad se Mau ka trip plan karo",
+            "2026-12-09",
+            date(2026, 12, 16),
+        ),
+        (
+            "plan a trip from Hyderabad to Mau on or after 15th December",
+            None,
+            date(2026, 12, 15),
+        ),
+    ],
+)
+async def test_trip_start_date_lower_bound_is_enforced_without_trusting_llm(
+    settings: Settings,
+    prompt: str,
+    model_start_date: str | None,
+    expected_start_date: date,
+) -> None:
+    current = datetime(2026, 12, 2, 9, 0, tzinfo=INDIA_TIME_ZONE)
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
+    model = GroqIntentModel(
+        configured,
+        client=FixtureCompletion(
+            {
+                "origin": "Hyderabad",
+                "destinations": ["Mau"],
+                "start_date": model_start_date,
+            }
+        ),
+        today_provider=lambda: current.date(),
+    )
+    planner = LangGraphTripPlanner(
+        configured,
+        intent_model=model,
+        provider_factory=ProviderBundle.stubs,
+        now_provider=lambda: current,
+    )
+
+    response = await _run(planner, prompt)
+
+    assert response.requirements.start_date == expected_start_date
+    assert response.requirements.end_date == expected_start_date
+    assert all(item.code != "default_start_date" for item in response.notices)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "plan a trip from Hyderabad to Mau on 10 December and return after 15 December",
+        "Hyderabad se Mau 10 December ko jana hai, 15 December ke baad wapas aana hai",
+    ],
+)
+async def test_return_date_lower_bound_does_not_replace_trip_start(
+    settings: Settings,
+    prompt: str,
+) -> None:
+    current = datetime(2026, 12, 2, 9, 0, tzinfo=INDIA_TIME_ZONE)
+    configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
+    model = GroqIntentModel(
+        configured,
+        client=FixtureCompletion(
+            {
+                "origin": "Hyderabad",
+                "destinations": ["Mau"],
+                "start_date": "2026-12-10",
+                "end_date": "2026-12-16",
+                "return_to_origin": True,
+            }
+        ),
+        today_provider=lambda: current.date(),
+    )
+    planner = LangGraphTripPlanner(
+        configured,
+        intent_model=model,
+        provider_factory=ProviderBundle.stubs,
+        now_provider=lambda: current,
+    )
+
+    response = await _run(planner, prompt)
+
+    assert response.requirements.start_date == date(2026, 12, 10)
+    assert response.requirements.end_date == date(2026, 12, 16)
+
+
+@pytest.mark.asyncio
 async def test_missing_lookup_date_asks_before_running_providers(settings: Settings) -> None:
     configured = settings.model_copy(update={"groq_api_key": SecretStr("test-key")})
     model = GroqIntentModel(configured, client=FixtureCompletion({

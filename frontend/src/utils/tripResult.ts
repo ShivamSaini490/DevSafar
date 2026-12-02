@@ -33,8 +33,11 @@ const indiaCalendarDate = new Intl.DateTimeFormat('sv-SE', {
 })
 
 export function upcomingWeather(trip: TripResponse, now = new Date()): WeatherForecast[] {
+  const start = trip.requirements.start_date
+  if (!start) return []
+  const lastDay = Date.parse(start) + 3 * 24 * 60 * 60 * 1000
   const today = indiaCalendarDate.format(now)
-  return (trip.weather ?? []).filter((forecast) => forecast.date > today)
+  return (trip.weather ?? []).filter(({ date }) => date >= today && date >= start && Date.parse(date) <= lastDay)
 }
 
 function transportModeRank(mode: TransportOption['mode']): number {

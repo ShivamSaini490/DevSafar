@@ -21,6 +21,8 @@ from app.schemas.trip import (
     TripStatus,
     WeatherForecast,
 )
+from app.services.fare_estimator import FareEstimatePlan
+from app.services.price_engine import PriceEnrichment
 
 
 class TravelState(TypedDict):
@@ -34,6 +36,8 @@ class TravelState(TypedDict):
     response_focus: NotRequired[TripFocusKind | None]
     lookup_kind: NotRequired[LookupKind]
     route_options: list[RouteLeg]
+    planning_inputs: NotRequired[tuple[list[RouteLeg], datetime | None, datetime]]
+    pricing_snapshot: NotRequired[tuple[FareEstimatePlan, PriceEnrichment] | None]
     transport_options: list[TransportOption]
     hotels: list[HotelOption]
     attractions: list[AttractionOption]

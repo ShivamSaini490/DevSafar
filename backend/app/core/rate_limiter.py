@@ -131,15 +131,17 @@ class PlanningAdmissionService:
             settings.graph_timeout_seconds + settings.planning_stream_max_seconds + 30
         )
 
-    async def admit_saved(self, user_id: UUID) -> PlanningLease:
+    async def admit_saved(self, user_id: UUID, conversation_id: UUID) -> PlanningLease:
         identity = str(user_id)
-        active_key = _hashed_key("planning:active:user", identity, self.settings)
+        active_key = _hashed_key(
+            "planning:active:conversation", f"{user_id}:{conversation_id}", self.settings,
+        )
         acquired = await self.redis.set(active_key, "1", ex=self._lease_ttl, nx=True)
         if not acquired:
             raise AppError(
                 409,
                 "planning_already_running",
-                "A planning run is already active for this account.",
+                "A planning run is already active in this chat.",
             )
         lease: PlanningLease | None = None
         try:

@@ -58,7 +58,7 @@ async def post_message(
         owner_id=owner_id,
     )
     await db.rollback()
-    lease = await PlanningAdmissionService(redis, settings).admit_saved(owner_id)
+    lease = await PlanningAdmissionService(redis, settings).admit_saved(owner_id, conversation_id)
     service = ChatService(db, planner)
     try:
         if async_mode:

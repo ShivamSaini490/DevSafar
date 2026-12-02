@@ -64,6 +64,9 @@ Security rules:
   fastest/jaldi, otherwise null.
 - For a new trip, leave missing dates, traveler count, budget, deadline, and return preference null.
   Python applies defaults and records assumptions; do not invent defaults yourself.
+- Treat an explicit trip-start constraint precisely: "after 15 December" and
+  "15 December ke baad" mean the next calendar day, while "on or after 15 December"
+  includes 15 December. Do not apply this rule to return/back/wapas dates.
 - Missing or invalid origin/destinations and invalid date text belong in ambiguities.
 - Do not calculate prices, durations, totals, date feasibility, or route feasibility.
 """.strip()
