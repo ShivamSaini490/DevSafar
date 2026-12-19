@@ -3,7 +3,7 @@ import { ApiError } from '../../services/apiClient.ts'
 import { conversationsApi } from '../../services/conversationsApi.ts'
 import { messagesApi } from '../../services/messagesApi.ts'
 import type { TripStreamEvent } from '../../services/tripStream.ts'
-import type { ChatMessage, Conversation } from '../../types/conversation.ts'
+import type { AsyncPlanningResponse, ChatMessage, Conversation, MessageTurnResponse } from '../../types/conversation.ts'
 import sampleTrip from '../../test-fixtures/trip.sample.json'
 import { isTripResponse } from '../../utils/tripResult.ts'
 import { createSavedChatRuns, loadInitialSavedChat, type SavedChatDependencies } from './useSavedChat.ts'
@@ -111,25 +111,42 @@ describe('saved chat runs', () => {
       created_at: currentConversation.created_at, language: 'en',
     })
     const histories = new Map<string, ChatMessage[]>()
-    const postAsync = vi.fn(async (id: string, content: string) => {
+    const postAsync = vi.fn(async (id: string, content: string): Promise<AsyncPlanningResponse | MessageTurnResponse> => {
       const user_message = userMessage(id, content)
       histories.set(id, [user_message, { ...user_message, id: `${id}-reply`, role: 'assistant', content: `Reply to ${id}` }])
       return { user_message, trip_id: id, status: 'running' as const, events_url: id }
     })
+    const list = vi.fn(async (id: string) => histories.get(id) ?? [])
+    const pollTripResult = vi.fn()
     const runs = createSavedChatRuns({
       conversationsApi: {
         ...conversationsApi,
         create: vi.fn().mockResolvedValue({ ...currentConversation, id: 'new-chat' }),
         get: vi.fn(async (id: string) => ({ ...currentConversation, id })),
       },
-      messagesApi: { ...messagesApi, postAsync, list: vi.fn(async (id: string) => histories.get(id) ?? []) },
+      messagesApi: { ...messagesApi, postAsync, list },
       readTripEventStream: ({ eventsUrl, signal, onEvent }) => new Promise((finish) => {
         events.set(eventsUrl, { signal, onEvent, finish })
       }),
-      pollTripResult: vi.fn(),
+      pollTripResult,
     })
-    return { runs, events, postAsync }
+    return { runs, events, postAsync, list, pollTripResult, userMessage }
   }
+
+  it('appends inline replies without opening a stream, polling or reloading history', async () => {
+    const { runs, events, postAsync, list, pollTripResult, userMessage } = runFixture()
+    if (!isTripResponse(sampleTrip)) throw new Error('Expected a valid trip fixture')
+    const greeting = userMessage('chat', 'Hi')
+    const reply: ChatMessage = { ...greeting, id: 'reply', role: 'assistant', content: 'Hi! Where would you like to go?' }
+    postAsync.mockResolvedValueOnce({ user_message: greeting, assistant_message: reply, trip: sampleTrip })
+
+    await runs.send('chat', 'unused', greeting.content)
+
+    expect(runs.getSnapshot().get('chat')).toMatchObject({ isSending: false, inlineMessages: [greeting, reply] })
+    expect(events.size).toBe(0)
+    expect(list).not.toHaveBeenCalled()
+    expect(pollTripResult).not.toHaveBeenCalled()
+  })
 
   it('tracks progress and replies independently when the second chat finishes first', async () => {
     const { runs, events, postAsync } = runFixture()

@@ -8,6 +8,7 @@ from typing import Literal, TypedDict, cast
 from redis.asyncio import Redis
 
 from app.agents.graph import TripPlanner
+from app.agents.nodes.intent_node import build_social_reply
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.core.rate_limiter import RateLimitRule, enforce_rate_limit
@@ -94,14 +95,20 @@ class TemporaryChatService:
         content: str,
         prepared: PreparedTemporaryTurn,
     ) -> TemporaryChatTurn:
-        temporary_chat_tracing_enabled(self.settings)
-        trip = await self.planner.run(
-            conversation_id=None,
-            user_prompt=content,
+        trip = build_social_reply(
+            content,
             previous_trip=prepared.previous_trip,
-            chat_mode="temporary",
             pending_lookup=prepared.pending_lookup,
         )
+        if trip is None:
+            temporary_chat_tracing_enabled(self.settings)
+            trip = await self.planner.run(
+                conversation_id=None,
+                user_prompt=content,
+                previous_trip=prepared.previous_trip,
+                chat_mode="temporary",
+                pending_lookup=prepared.pending_lookup,
+            )
         return await self.complete_turn(
             temp_session_id=temp_session_id,
             content=content,

@@ -108,7 +108,7 @@ def _hashed_key(prefix: str, identity: str, settings: Settings) -> str:
 @dataclass(slots=True)
 class PlanningLease:
     redis: Redis
-    global_key: str
+    global_key: str | None
     active_key: str | None
     released: bool = False
 
@@ -116,7 +116,8 @@ class PlanningLease:
         if self.released:
             return
         self.released = True
-        await self.redis.eval(GLOBAL_RELEASE_SCRIPT, 1, self.global_key)
+        if self.global_key is not None:
+            await self.redis.eval(GLOBAL_RELEASE_SCRIPT, 1, self.global_key)
         if self.active_key is not None:
             await self.redis.delete(self.active_key)
 
@@ -131,7 +132,9 @@ class PlanningAdmissionService:
             settings.graph_timeout_seconds + settings.planning_stream_max_seconds + 30
         )
 
-    async def admit_saved(self, user_id: UUID, conversation_id: UUID) -> PlanningLease:
+    async def admit_saved(
+        self, user_id: UUID, conversation_id: UUID, *, uses_global_slot: bool = True,
+    ) -> PlanningLease:
         identity = str(user_id)
         active_key = _hashed_key(
             "planning:active:conversation", f"{user_id}:{conversation_id}", self.settings,
@@ -145,7 +148,10 @@ class PlanningAdmissionService:
             )
         lease: PlanningLease | None = None
         try:
-            lease = await self._acquire_global(active_key=active_key)
+            lease = (
+                await self._acquire_global(active_key=active_key) if uses_global_slot
+                else PlanningLease(self.redis, None, active_key)
+            )
             await self._consume_limits(
                 keys=(
                     _hashed_key("planning:quota:user-hour", identity, self.settings),
@@ -164,8 +170,13 @@ class PlanningAdmissionService:
                 await lease.release()
             raise
 
-    async def admit_temporary(self, *, client_ip: str, temp_session_id: str) -> PlanningLease:
-        lease = await self._acquire_global(active_key=None)
+    async def admit_temporary(
+        self, *, client_ip: str, temp_session_id: str, uses_global_slot: bool = True,
+    ) -> PlanningLease:
+        lease = (
+            await self._acquire_global(active_key=None) if uses_global_slot
+            else PlanningLease(self.redis, None, None)
+        )
         try:
             await self._consume_limits(
                 keys=(

@@ -132,7 +132,7 @@ export function SavedChatPage({ routeConversationId }: { routeConversationId?: s
                 <ChatMessages
                   messages={messages}
                   isSending={isSending}
-                  loadingIndicator={<PlanningStageProgress progress={progress} />}
+                  loadingIndicator={progress.research !== 'pending' ? <PlanningStageProgress progress={progress} /> : undefined}
                   error={error}
                   onFillFollowup={fillComposer}
                 />

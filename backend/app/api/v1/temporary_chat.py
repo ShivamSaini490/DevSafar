@@ -7,6 +7,7 @@ from redis.asyncio import Redis
 
 from app.agents.graph import TripPlanner, TripPlanningFailure
 from app.agents.llm import intent_failure_log_fields
+from app.agents.nodes.intent_node import is_social_message
 from app.core.config import Settings
 from app.core.dependencies import (
     AuthContext,
@@ -56,6 +57,7 @@ async def temporary_chat(
     lease = await PlanningAdmissionService(redis, settings).admit_temporary(
         client_ip=request.client.host if request.client else "unknown",
         temp_session_id=payload.temp_session_id,
+        uses_global_slot=async_mode or not is_social_message(payload.content),
     )
     try:
         if async_mode:

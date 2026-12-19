@@ -119,6 +119,8 @@ async def test_flight_clarification_keeps_lookup_scope_across_turns(
         url = "/api/v1/chat/temporary"
     if async_mode:
         url += "?async=true"
+        if mode == "saved":
+            url += "&inline_replies=true"
 
     async def send(prompt: str) -> dict[str, Any]:
         nonlocal token
@@ -128,10 +130,11 @@ async def test_flight_clarification_keeps_lookup_scope_across_turns(
             if token is not None:
                 payload["temp_token"] = token
         response = await client.post(url, json=payload, headers=headers)
-        assert response.status_code == (202 if async_mode else 201 if mode == "saved" else 200)
+        streamed = async_mode and not (mode == "saved" and prompt == "thanks")
+        assert response.status_code == (202 if streamed else 201 if mode == "saved" else 200)
         body = response.json()
         token = body.get("temp_token") or token
-        if not async_mode:
+        if not streamed:
             return body["trip"]
         params = {"temp_session_id": session_id, "temp_token": token} if mode == "temporary" else {}
         stream = await client.get(body["events_url"], params=params)
@@ -144,6 +147,8 @@ async def test_flight_clarification_keeps_lookup_scope_across_turns(
     initial = await send("mujhe flight batao")
     assert initial["assistant_reply"] and "pending_lookup" not in initial
     assert not initial["booking_links"]
+    thanks = await send("thanks")
+    assert thanks["assistant_reply"] and not thanks["booking_links"]
     route = await send("delhi se hyderabad")
     assert "kis date" in route["assistant_reply"]
     assert route["itinerary_days"] == []
@@ -176,7 +181,7 @@ async def test_flight_clarification_keeps_lookup_scope_across_turns(
             select(Message.pending_lookup).where(Message.role == "assistant")
             .order_by(Message.created_at, Message.id)
         )).all()
-        assert [row is not None for row in pending_rows] == [True, True, False]
+        assert [row is not None for row in pending_rows] == [True, True, True, False]
 
 
 @pytest.mark.asyncio
@@ -370,7 +375,8 @@ async def test_saved_check_in_streams_and_saves_text_without_creating_a_trip(
     assert before["title"] == "New trip"
 
     search = await client.post(
-        f"{url}?async=true", json={"content": "Plan the example trip"}, headers=_csrf_headers(client),
+        f"{url}?async=true&inline_replies=true", json={"content": "Hi, plan the example trip"},
+        headers=_csrf_headers(client),
     )
     assert search.status_code == 202
     search_stream = await client.get(search.json()["events_url"])
@@ -378,6 +384,40 @@ async def test_saved_check_in_streams_and_saves_text_without_creating_a_trip(
     after = (await client.get(conversation_url)).json()
     assert after["title"] == "Hyderabad → Puducherry → Rameshwaram"
     assert after["expires_at"] == before["expires_at"]
+
+
+@pytest.mark.asyncio
+async def test_inline_greeting_saves_history_without_a_planner_or_stream(
+    app: FastAPI, client: AsyncClient, settings: Settings, db_session: AsyncSession,
+    valid_signup: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _signup_login(client, valid_signup)
+    conversation_id = await _conversation(client)
+    planner_run = AsyncMock(side_effect=AssertionError("A greeting should not run the graph"))
+    stream_create = AsyncMock(side_effect=AssertionError("A greeting should not start a stream"))
+    monkeypatch.setattr(app.state.trip_planner, "run", planner_run)
+    monkeypatch.setattr(PlanningStreamStore, "create_saved", stream_create)
+    await app.state.redis.set(PlanningAdmissionService.GLOBAL_KEY, settings.planning_max_concurrent)
+
+    url = f"/api/v1/conversations/{conversation_id}/messages"
+    reply = await client.post(
+        f"{url}?async=true&inline_replies=true", json={"content": " Hi! "},
+        headers=_csrf_headers(client),
+    )
+    assert reply.status_code == 201
+    body = reply.json()
+    assert "events_url" not in body
+    assert body["assistant_message"]["content"].startswith("Hi!")
+    history = (await client.get(url)).json()
+    assert [entry["id"] for entry in history] == [
+        body["user_message"]["id"], body["assistant_message"]["id"],
+    ]
+    assert await db_session.scalar(select(func.count(Trip.id))) == 0
+    assert await app.state.redis.get(PlanningAdmissionService.GLOBAL_KEY) == str(
+        settings.planning_max_concurrent
+    )
+    planner_run.assert_not_awaited()
+    stream_create.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -563,7 +603,7 @@ async def test_temporary_async_stream_binding_full_trip_and_no_postgres(
 
 @pytest.mark.asyncio
 async def test_temporary_greeting_keeps_the_previous_plan(
-    app: FastAPI, client: AsyncClient, settings: Settings,
+    app: FastAPI, client: AsyncClient, settings: Settings, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.services.temporary_chat_service import TemporaryChatService
 
@@ -572,16 +612,23 @@ async def test_temporary_greeting_keeps_the_previous_plan(
     plan = await service.send_turn(
         temp_session_id=session_id, temp_token=None, content="Plan a trip",
     )
-    greeting = await service.send_turn(
-        temp_session_id=session_id, temp_token=plan.issued_token, content="how are you",
+    planner_run = AsyncMock(side_effect=AssertionError("A check-in should not run the graph"))
+    monkeypatch.setattr(app.state.trip_planner, "run", planner_run)
+    await app.state.redis.set(PlanningAdmissionService.GLOBAL_KEY, settings.planning_max_concurrent)
+    greeting = await client.post(
+        "/api/v1/chat/temporary",
+        json={"temp_session_id": session_id, "temp_token": plan.issued_token, "content": "how are you"},
     )
-    assert greeting.assistant_message.startswith("I'm doing well")
-    assert greeting.trip.assistant_reply == greeting.assistant_message
+    assert greeting.status_code == 200
+    reply = greeting.json()
+    assert reply["assistant_message"].startswith("I'm doing well")
+    assert reply["trip"]["assistant_reply"] == reply["assistant_message"]
     restored = await service.prepare_turn(
         temp_session_id=session_id, temp_token=plan.issued_token,
     )
     assert restored.previous_trip is not None
     assert restored.previous_trip.trip_id == plan.trip.trip_id
+    planner_run.assert_not_awaited()
 
 
 class TimeoutPlanner:

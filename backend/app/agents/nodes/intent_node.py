@@ -3,6 +3,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from uuid import UUID, uuid4
 
 from app.agents.llm import RETURN_TIME_ASSUMPTION, ConversationalReply, IntentModel
 from app.agents.state import TravelState
@@ -494,6 +495,56 @@ def _prepare_lookup(
     return None
 
 
+def _normalize_chat_text(prompt: str) -> str:
+    return " ".join(prompt.casefold().split()).strip("!?. ,।")
+
+
+def _social_reply_key(text: str) -> str | None:
+    if _GREETING.fullmatch(text):
+        return "assistant.greeting"
+    if _CHECK_IN.fullmatch(text) or text in _HINGLISH_CHECK_INS:
+        return "assistant.check_in"
+    if text in {"thanks", "thank you", "thanks a lot", "shukriya", "dhanyavaad"}:
+        return "assistant.thanks"
+    return None
+
+
+def is_social_message(prompt: str) -> bool:
+    return _social_reply_key(_normalize_chat_text(prompt)) is not None
+
+
+def build_social_reply(
+    prompt: str,
+    *,
+    previous_trip: TripResponse | None,
+    pending_lookup: FocusedLookup | None,
+    trip_id: UUID | None = None,
+) -> TripResponse | None:
+    text = _normalize_chat_text(prompt)
+    key = _social_reply_key(text)
+    if key is None:
+        return None
+    previous_language = (
+        pending_lookup.requirements.language if pending_lookup is not None
+        else previous_trip.language if previous_trip is not None else None
+    )
+    language = (
+        "hinglish"
+        if text in _HINGLISH_CHECK_INS or text in {"namaste", "नमस्ते", "shukriya", "dhanyavaad"}
+        else detect_language(prompt, previous=previous_language)
+    )
+    return TripResponse(
+        trip_id=trip_id or uuid4(),
+        status="completed",
+        requirements=TripRequirements(language=language),
+        assistant_reply=message(key, language),
+        pending_lookup=pending_lookup,
+        language=language,
+        feasible=None,
+        budget=empty_budget(),
+    )
+
+
 def build_intent_node(
     intent_model: IntentModel,
     *,
@@ -503,30 +554,23 @@ def build_intent_node(
         user_prompt = state["user_prompt"]
         previous_trip = state["previous_trip"]
         pending_lookup = state.get("pending_lookup")
-        chat_text = " ".join(user_prompt.casefold().split()).strip("!?. ,।")
+        social_reply = build_social_reply(
+            user_prompt, previous_trip=previous_trip, pending_lookup=pending_lookup,
+            trip_id=state["trip_id"],
+        )
+        if social_reply is not None:
+            return {"final_response": social_reply}
+        chat_text = _normalize_chat_text(user_prompt)
         preference_edit = _trip_preference_edit(chat_text, previous_trip) if pending_lookup is None else None
         response_focus: TripFocusKind | None = None
-        language = (
-            "hinglish"
-            if chat_text in _HINGLISH_CHECK_INS or chat_text in {"namaste", "नमस्ते"}
-            else detect_language(
-                user_prompt, previous=(
-                    pending_lookup.requirements.language if pending_lookup is not None
-                    else previous_trip.language if previous_trip else None
-                ),
-            )
+        language = detect_language(
+            user_prompt, previous=(
+                pending_lookup.requirements.language if pending_lookup is not None
+                else previous_trip.language if previous_trip else None
+            ),
         )
-        if _GREETING.fullmatch(chat_text):
-            requirements: TripRequirements | ConversationalReply | FocusedLookup = ConversationalReply(
-                message("assistant.greeting", language)
-            )
-        elif _CHECK_IN.fullmatch(chat_text) or chat_text in _HINGLISH_CHECK_INS:
-            requirements = ConversationalReply(message("assistant.check_in", language))
-        elif chat_text in {"thanks", "thank you", "thanks a lot", "shukriya", "dhanyavaad"}:
-            if chat_text in {"shukriya", "dhanyavaad"}:
-                language = "hinglish"
-            requirements = ConversationalReply(message("assistant.thanks", language))
-        elif preference_edit is not None:
+        requirements: TripRequirements | ConversationalReply | FocusedLookup
+        if preference_edit is not None:
             requirements, response_focus = preference_edit
         elif pending_lookup is not None:
             if _RELATIVE_ANSWER.fullmatch(chat_text):

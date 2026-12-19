@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import TripPlanner, TripPlanningFailure
 from app.agents.llm import intent_failure_log_fields
+from app.agents.nodes.intent_node import is_social_message
 from app.core.config import Settings
 from app.core.dependencies import (
     AuthContext,
@@ -51,6 +52,7 @@ async def post_message(
     settings: Annotated[Settings, Depends(get_request_settings)],
     planner: Annotated[TripPlanner, Depends(get_trip_planner)],
     async_mode: Annotated[bool, Query(alias="async")] = False,
+    inline_replies: Annotated[bool, Query()] = False,
 ) -> MessageTurnResponse | AsyncPlanningResponse:
     owner_id = context.user.id
     await ConversationService(db).get_required(
@@ -58,10 +60,15 @@ async def post_message(
         owner_id=owner_id,
     )
     await db.rollback()
-    lease = await PlanningAdmissionService(redis, settings).admit_saved(owner_id, conversation_id)
+    is_social = is_social_message(payload.content)
+    # Existing async clients expect a stream even for short conversational replies.
+    run_async = async_mode and not (inline_replies and is_social)
+    lease = await PlanningAdmissionService(redis, settings).admit_saved(
+        owner_id, conversation_id, uses_global_slot=run_async or not is_social,
+    )
     service = ChatService(db, planner)
     try:
-        if async_mode:
+        if run_async:
             trip_id = uuid4()
             prepared = await service.begin_async_turn(
                 conversation_id=conversation_id,
@@ -117,11 +124,11 @@ async def post_message(
             exc.public_message,
         ) from exc
     except Exception:
-        if async_mode:
+        if run_async:
             await lease.release()
         raise
     finally:
-        if not async_mode:
+        if not run_async:
             await lease.release()
     return MessageTurnResponse(
         user_message=MessageResponse.model_validate(turn.user_message),

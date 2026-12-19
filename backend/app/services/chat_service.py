@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import TripPlanner
+from app.agents.nodes.intent_node import build_social_reply
 from app.core.security import utc_now
 from app.i18n.messages import message
 from app.models.message import Message
@@ -226,13 +227,20 @@ class ChatService:
         previous_trip = await self.trips.latest_response(conversation_id)
         pending_lookup = await self._pending_lookup(conversation_id)
         await self.db.rollback()
-        trip = await self.planner.run(
-            conversation_id=conversation_id,
-            user_prompt=content,
+        social_reply = build_social_reply(
+            content,
             previous_trip=previous_trip,
-            chat_mode="saved",
             pending_lookup=pending_lookup,
         )
+        trip = social_reply
+        if trip is None:
+            trip = await self.planner.run(
+                conversation_id=conversation_id,
+                user_prompt=content,
+                previous_trip=previous_trip,
+                chat_mode="saved",
+                pending_lookup=pending_lookup,
+            )
         conversation = await self.conversation_service.get_required(
             conversation_id=conversation_id,
             owner_id=owner_id,
@@ -245,8 +253,9 @@ class ChatService:
             created_at=utc_now(),
         )
         assistant_message = await self._create_assistant_message(conversation.id, trip)
-        await self.trips.persist(conversation_id=conversation.id, response=trip)
-        await self.conversation_service.set_first_search_title(conversation)
+        if social_reply is None:
+            await self.trips.persist(conversation_id=conversation.id, response=trip)
+            await self.conversation_service.set_first_search_title(conversation)
         await self.db.commit()
         await self.db.refresh(user_message)
         await self.db.refresh(assistant_message)

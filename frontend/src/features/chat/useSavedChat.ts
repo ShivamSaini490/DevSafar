@@ -85,6 +85,7 @@ interface ChatRun {
   progress: PlanningProgress
   error?: unknown
   userMessage?: ChatMessage
+  inlineMessages?: ChatMessage[]
   history?: ChatMessage[]
   conversation?: Conversation
 }
@@ -127,6 +128,18 @@ export function createSavedChatRuns(api = RUN_DEPENDENCIES) {
       }
       const started = await api.messagesApi.postAsync(conversationId, content)
       if (controller.signal.aborted) return
+      if ('assistant_message' in started) {
+        update({
+          inlineMessages: [
+            ...(run.inlineMessages ?? []),
+            ...(run.userMessage ? [run.userMessage] : []),
+            started.user_message,
+            started.assistant_message,
+          ],
+          userMessage: undefined,
+        })
+        return
+      }
       update({ userMessage: started.user_message })
       const terminal = await api.readTripEventStream({
         eventsUrl: started.events_url,
@@ -151,7 +164,7 @@ export function createSavedChatRuns(api = RUN_DEPENDENCIES) {
           throw new Error('The reply did not finish. Please try again.')
         }
       }
-      update({ history, conversation: updated ?? run.conversation })
+      update({ history, inlineMessages: undefined, conversation: updated ?? run.conversation })
     } catch (caught) {
       update({ error: caught })
     } finally {
@@ -220,8 +233,10 @@ export function useSavedChat(routeConversationId: string | undefined, userId: st
   // A history read started during navigation can finish before the background reply is saved.
   const loadedMessages = currentView?.loaded?.messages ?? []
   const history = run?.history && run.history.length >= loadedMessages.length ? run.history : loadedMessages
-  const messages = run?.userMessage && !history.some((item) => item.id === run.userMessage?.id)
-    ? [...history, run.userMessage] : history
+  const unsyncedMessages = [...(run?.inlineMessages ?? []), ...(run?.userMessage ? [run.userMessage] : [])]
+  const historyIds = new Set(history.map((item) => item.id))
+  const messages = unsyncedMessages.length > 0
+    ? [...history, ...unsyncedMessages.filter((item) => !historyIds.has(item.id))] : history
   const baseConversations = sidebar && sidebar.owner === userId ? sidebar.conversations : []
   const knownIds = new Set(baseConversations.map((item) => item.id))
   const conversations = [
