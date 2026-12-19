@@ -1,6 +1,8 @@
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from html import escape
+
+from app.utils.datetime_utils import as_india_time
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,16 +46,25 @@ def _layout(subject: str, heading: str, content: str) -> str:
 </html>"""
 
 
-def welcome_email(name: str) -> EmailTemplate:
+def _format_ist(timestamp: datetime) -> str:
+    return as_india_time(timestamp).strftime("%d %b %Y, %H:%M:%S IST")
+
+
+def welcome_email(name: str, created_at: datetime) -> EmailTemplate:
     subject = "Welcome to DevSafar"
     heading = "Your next adventure starts here"
     intro = "Your DevSafar account is ready. Open DevSafar and tell us where you want to go."
+    created = f"Account created on {_format_ist(created_at)}."
     planning = "Start with a destination, your dates, and your budget."
     retention = "Saved chats are available for up to 7 days from creation."
-    text = f"Hi {name},\n\n{intro}\n\n{planning}\n{retention}\n\nHappy travels,\nThe DevSafar team"
+    text = (
+        f"Hi {name},\n\n{intro}\n{created}\n\n{planning}\n{retention}\n\n"
+        "Happy travels,\nThe DevSafar team"
+    )
     content = f"""
       <p style="margin:0 0 12px;overflow-wrap:anywhere">Hi {escape(name)},</p>
-      <p style="margin:0 0 20px">{intro}</p>
+      <p style="margin:0 0 8px">{intro}</p>
+      <p style="margin:0 0 20px;color:#566a7c;font-size:14px">{escape(created)}</p>
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" bgcolor="#e4f4f3"
         style="border-radius:12px">
         <tr><td style="padding:16px 18px">
@@ -70,7 +81,7 @@ def password_reset_email(code: str, expires_at: datetime) -> EmailTemplate:
     subject = "Your DevSafar password reset code"
     heading = "Reset your password"
     instructions = "Enter this six-digit code on the DevSafar password recovery screen."
-    expiration = expires_at.astimezone(UTC).strftime("%d %b %Y, %H:%M:%S UTC")
+    expiration = _format_ist(expires_at)
     reminder = "Keep this code private. If you didn’t request a password reset, ignore this email."
     text = f"{instructions}\n\n{code}\nExpires {expiration}.\n\n{reminder}"
     content = f"""

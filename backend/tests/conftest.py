@@ -117,12 +117,12 @@ class FakeIntentModel:
 
 class FakeEmailSender:
     def __init__(self) -> None:
-        self.welcome_messages: list[tuple[str, str]] = []
+        self.welcome_messages: list[tuple[str, str, datetime]] = []
         self.messages: list[tuple[str, str, datetime]] = []
         self.email_change_messages: list[tuple[str, str, datetime]] = []
 
-    async def send_welcome_email(self, *, recipient: str, name: str) -> None:
-        self.welcome_messages.append((recipient, name))
+    async def send_welcome_email(self, *, recipient: str, name: str, created_at: datetime) -> None:
+        self.welcome_messages.append((recipient, name, created_at))
 
     async def send_password_reset_otp(
         self, *, recipient: str, code: str, expires_at: datetime

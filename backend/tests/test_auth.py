@@ -1,7 +1,7 @@
 import logging
 import os
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -54,14 +54,17 @@ async def test_signup_sends_one_welcome_email_to_the_account_address(
     client: AsyncClient, valid_signup: dict[str, str], fake_email_sender: FakeEmailSender
 ) -> None:
     payload = {**valid_signup, "email": valid_signup["email"].upper()}
-    await _signup(client, payload)
+    signup = await client.post("/api/v1/auth/signup", json=payload)
+    assert signup.status_code == 201
 
     duplicate = await client.post("/api/v1/auth/signup", json=payload)
     invalid = await client.post("/api/v1/auth/signup", json={**payload, "confirm_password": "wrong"})
 
     assert duplicate.status_code == 409
     assert invalid.status_code == 422
-    assert fake_email_sender.welcome_messages == [(valid_signup["email"], valid_signup["name"])]
+    assert fake_email_sender.welcome_messages == [
+        (valid_signup["email"], valid_signup["name"], datetime.fromisoformat(signup.json()["created_at"]))
+    ]
 
 
 @pytest.mark.asyncio
@@ -72,7 +75,7 @@ async def test_welcome_email_failure_preserves_signup_and_does_not_log_recipient
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     class FailingWelcomeSender(FakeEmailSender):
-        async def send_welcome_email(self, *, recipient: str, name: str) -> None:
+        async def send_welcome_email(self, *, recipient: str, name: str, created_at: datetime) -> None:
             raise RuntimeError(f"SMTP refused {recipient}")
 
     app.state.email_sender = FailingWelcomeSender()

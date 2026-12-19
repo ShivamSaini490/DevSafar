@@ -43,6 +43,7 @@ async def signup(
         email_sender,
         recipient=user.email,
         name=user.name,
+        created_at=user.created_at,
         request_id=getattr(request.state, "request_id", "unavailable"),
     )
     return UserResponse.model_validate(user)

@@ -14,7 +14,9 @@ logger = logging.getLogger(__name__)
 
 
 class EmailSender(Protocol):
-    async def send_welcome_email(self, *, recipient: str, name: str) -> None: ...
+    async def send_welcome_email(
+        self, *, recipient: str, name: str, created_at: datetime
+    ) -> None: ...
 
     async def send_password_reset_otp(
         self, *, recipient: str, code: str, expires_at: datetime
@@ -29,8 +31,8 @@ class SmtpEmailSender:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    async def send_welcome_email(self, *, recipient: str, name: str) -> None:
-        template = welcome_email(name)
+    async def send_welcome_email(self, *, recipient: str, name: str, created_at: datetime) -> None:
+        template = welcome_email(name, created_at)
         await self._send(recipient, template.subject, template.text, template.html)
 
     async def send_password_reset_otp(
@@ -73,7 +75,7 @@ class SmtpEmailSender:
 
 
 class DevelopmentOtpEmailFallback:
-    async def send_welcome_email(self, *, recipient: str, name: str) -> None:
+    async def send_welcome_email(self, *, recipient: str, name: str, created_at: datetime) -> None:
         logger.info("Welcome email skipped")
 
     async def send_password_reset_otp(
@@ -98,10 +100,10 @@ def build_email_sender(settings: Settings) -> EmailSender:
 
 
 async def send_welcome_email_safely(
-    sender: EmailSender, *, recipient: str, name: str, request_id: str
+    sender: EmailSender, *, recipient: str, name: str, created_at: datetime, request_id: str
 ) -> None:
     try:
-        await sender.send_welcome_email(recipient=recipient, name=name)
+        await sender.send_welcome_email(recipient=recipient, name=name, created_at=created_at)
     except Exception as exc:
         # SMTP exceptions may contain customer data or credentials.
         logger.warning(
