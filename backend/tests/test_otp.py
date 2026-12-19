@@ -187,11 +187,11 @@ async def test_smtp_standard_ports_use_correct_tls_mode_and_timeout(
     welcome_text, welcome_html = (part.get_content() for part in welcome.iter_parts())
     assert reset["Subject"] == "Your DevSafar password reset code"
     assert "012345" in reset_text and "012345" in reset_html
-    expiry = "Expires 19 Dec 2026, 15:00:12 IST."
+    expiry = "Expires 19 Dec 2026, 03:00:12 PM IST."
     assert expiry in reset_text and expiry in reset_html
     assert "href=" not in reset_html
     assert welcome["Subject"] == "Welcome to DevSafar"
-    creation_time = "Account created on 20 Dec 2026, 03:20:00 IST."
+    creation_time = "Account created on 20 Dec 2026, 03:20:00 AM IST."
     assert creation_time in welcome_text and creation_time in welcome_html
     assert "<strong>Test Traveler</strong>" in welcome_text
     assert "&lt;strong&gt;Test Traveler&lt;/strong&gt;" in welcome_html

@@ -47,7 +47,7 @@ def _layout(subject: str, heading: str, content: str) -> str:
 
 
 def _format_ist(timestamp: datetime) -> str:
-    return as_india_time(timestamp).strftime("%d %b %Y, %H:%M:%S IST")
+    return as_india_time(timestamp).strftime("%d %b %Y, %I:%M:%S %p IST")
 
 
 def welcome_email(name: str, created_at: datetime) -> EmailTemplate:
