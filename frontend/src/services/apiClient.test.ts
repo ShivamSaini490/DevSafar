@@ -85,6 +85,53 @@ describe('apiClient', () => {
     })
   })
 
+  it('uses request-specific auth messages for validation and service failures', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse(422, { error: { code: 'validation_error', message: 'Request validation failed.' } }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(503, { error: { code: 'service_unavailable', message: 'Service unavailable.' } }),
+      )
+
+    await expect(
+      apiRequest('/api/v1/auth/login', {
+        method: 'POST',
+        body: {},
+        validationMessage: 'Please enter a valid email and password.',
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      message: 'Please enter a valid email and password.',
+    })
+    await expect(
+      apiRequest('/api/v1/auth/login', {
+        method: 'POST',
+        body: {},
+        unavailableMessage: 'The account service is temporarily unavailable.',
+      }),
+    ).rejects.toMatchObject({
+      status: 503,
+      message: 'The account service is temporarily unavailable.',
+    })
+  })
+
+  it('uses a request-specific network message when the account API cannot be reached', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('failed'))
+
+    await expect(
+      apiRequest('/api/v1/auth/login', {
+        method: 'POST',
+        body: {},
+        networkErrorMessage: 'Could not reach the account service.',
+      }),
+    ).rejects.toMatchObject({
+      status: 0,
+      code: 'network_error',
+      message: 'Could not reach the account service.',
+    })
+  })
+
   it('reads Retry-After and includes the wait in rate-limit errors', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(

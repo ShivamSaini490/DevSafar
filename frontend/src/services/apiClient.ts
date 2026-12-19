@@ -7,6 +7,22 @@ export interface ApiErrorDetail {
   type: string
 }
 
+interface ApiErrorMessages {
+  notFound?: string
+  validation?: string
+  unavailable?: string
+}
+
+interface ApiRequestOptions {
+  method?: string
+  body?: unknown
+  signal?: AbortSignal
+  notFoundMessage?: string
+  validationMessage?: string
+  unavailableMessage?: string
+  networkErrorMessage?: string
+}
+
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
@@ -77,7 +93,7 @@ export function friendlyApiMessage(status: number, retryAfter?: number, code?: s
         ? 'Too many requests. Please wait and try again.'
         : `Too many requests. Please wait ${retryAfter} seconds and try again.`
     case 503:
-      return 'Trip planning is temporarily unavailable. Please try again shortly.'
+      return 'DevSafar is temporarily unavailable. Please try again shortly.'
     default:
       return null
   }
@@ -85,14 +101,19 @@ export function friendlyApiMessage(status: number, retryAfter?: number, code?: s
 
 export async function apiErrorFromResponse(
   response: Response,
-  notFoundMessage?: string,
+  messages: ApiErrorMessages = {},
 ): Promise<ApiError> {
   const body = await response.json().catch(() => null)
   const error = body?.error
   const wait = retryAfterSeconds(response.headers.get('Retry-After'))
-  const friendly = response.status === 404 && notFoundMessage
-    ? notFoundMessage
-    : friendlyApiMessage(response.status, wait, error?.code)
+  const requestSpecificMessage = response.status === 404
+    ? messages.notFound
+    : response.status === 422
+      ? messages.validation
+      : [502, 503, 504].includes(response.status)
+        ? messages.unavailable
+        : undefined
+  const friendly = requestSpecificMessage ?? friendlyApiMessage(response.status, wait, error?.code)
   if (error?.message) {
     return new ApiError(response.status, error.code, friendly ?? error.message, error.request_id, error.details, wait)
   }
@@ -108,7 +129,7 @@ export async function apiErrorFromResponse(
 
 export async function apiRequest<T>(
   path: string,
-  options: { method?: string; body?: unknown; signal?: AbortSignal; notFoundMessage?: string } = {},
+  options: ApiRequestOptions = {},
 ): Promise<T> {
   const method = options.method ?? 'GET'
   const perform = async (): Promise<Response> => {
@@ -128,17 +149,26 @@ export async function apiRequest<T>(
         signal: options.signal,
       })
     } catch {
-      throw new ApiError(0, 'network_error', 'Could not reach DevSafar. Check your connection and try again.')
+      throw new ApiError(
+        0,
+        'network_error',
+        options.networkErrorMessage ?? 'Could not reach DevSafar. Check your connection and try again.',
+      )
     }
   }
 
   let response = await perform()
   if (!response.ok) {
-    let error = await apiErrorFromResponse(response, options.notFoundMessage)
+    const messages = {
+      notFound: options.notFoundMessage,
+      validation: options.validationMessage,
+      unavailable: options.unavailableMessage,
+    }
+    let error = await apiErrorFromResponse(response, messages)
     if (!SAFE_METHODS.has(method) && error.status === 403 && error.code === 'csrf_validation_failed') {
       response = await perform()
       if (response.ok) return response.status === 204 ? (undefined as T) : ((await response.json()) as T)
-      error = await apiErrorFromResponse(response, options.notFoundMessage)
+      error = await apiErrorFromResponse(response, messages)
     }
     throw error
   }

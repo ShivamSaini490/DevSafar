@@ -12,9 +12,24 @@ import type {
 } from '../types/auth.ts'
 import { apiRequest } from './apiClient.ts'
 
+const accountServiceMessages = {
+  unavailableMessage: 'The account service is temporarily unavailable. Please try again shortly.',
+  networkErrorMessage: 'Could not reach the DevSafar account service. Please try again shortly.',
+}
+
 export const authApi = {
-  signup: (payload: SignupPayload) => apiRequest<User>('/api/v1/auth/signup', { method: 'POST', body: payload }),
-  login: (payload: LoginPayload) => apiRequest<AuthResponse>('/api/v1/auth/login', { method: 'POST', body: payload }),
+  signup: (payload: SignupPayload) => apiRequest<User>('/api/v1/auth/signup', {
+    method: 'POST',
+    body: payload,
+    validationMessage: 'Please check your account details and try again.',
+    ...accountServiceMessages,
+  }),
+  login: (payload: LoginPayload) => apiRequest<AuthResponse>('/api/v1/auth/login', {
+    method: 'POST',
+    body: payload,
+    validationMessage: 'Please enter a valid email and password.',
+    ...accountServiceMessages,
+  }),
   logout: () => apiRequest<MessageResponse>('/api/v1/auth/logout', { method: 'POST' }),
   me: () => apiRequest<User>('/api/v1/users/me'),
   updateProfile: (payload: UpdateProfilePayload) =>
