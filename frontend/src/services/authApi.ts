@@ -17,6 +17,11 @@ const accountServiceMessages = {
   networkErrorMessage: 'Could not reach the DevSafar account service. Please try again shortly.',
 }
 
+const recoveryMessages = {
+  ...accountServiceMessages,
+  notFoundMessage: 'Password recovery is unavailable. Please try again later.',
+}
+
 export const authApi = {
   signup: (payload: SignupPayload) => apiRequest<User>('/api/v1/auth/signup', {
     method: 'POST',
@@ -30,6 +35,35 @@ export const authApi = {
     validationMessage: 'Please enter a valid email and password.',
     ...accountServiceMessages,
   }),
+  forgotPassword: (email: string, signal?: AbortSignal) => apiRequest<MessageResponse>('/api/v1/auth/forgot-password', {
+    ...recoveryMessages,
+    method: 'POST',
+    body: { email },
+    signal,
+    validationMessage: 'Please enter a valid email address.',
+  }),
+  resendPasswordCode: (email: string, signal?: AbortSignal) => apiRequest<MessageResponse>('/api/v1/auth/resend-otp', {
+    ...recoveryMessages,
+    method: 'POST',
+    body: { email },
+    signal,
+    validationMessage: 'Please enter a valid email address.',
+  }),
+  verifyPasswordCode: (email: string, code: string, signal?: AbortSignal) => apiRequest<{ reset_grant: string }>('/api/v1/auth/verify-otp', {
+    ...recoveryMessages,
+    method: 'POST',
+    body: { email, code },
+    signal,
+    validationMessage: 'Please enter the six-digit code from your email.',
+  }),
+  resetPassword: (grant: string, password: string, confirmation: string, signal?: AbortSignal) =>
+    apiRequest<MessageResponse>('/api/v1/auth/reset-password', {
+      ...recoveryMessages,
+      method: 'POST',
+      body: { reset_grant: grant, new_password: password, confirm_password: confirmation },
+      signal,
+      validationMessage: 'Choose a stronger password and make sure both passwords match.',
+    }),
   logout: () => apiRequest<MessageResponse>('/api/v1/auth/logout', { method: 'POST' }),
   me: () => apiRequest<User>('/api/v1/users/me'),
   updateProfile: (payload: UpdateProfilePayload) =>

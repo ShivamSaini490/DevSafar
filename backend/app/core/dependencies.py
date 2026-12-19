@@ -18,6 +18,7 @@ from app.models.auth_session import AuthSession
 from app.models.user import User
 from app.repositories.session_repository import SessionRepository
 from app.repositories.user_repository import UserRepository
+from app.services.email_service import EmailSender, build_email_sender
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,14 @@ def get_redis_client(request: Request) -> Redis:
 
 def get_request_settings(request: Request) -> Settings:
     return cast(Settings, request.app.state.settings)
+
+
+def get_email_sender(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_request_settings)],
+) -> EmailSender:
+    configured = getattr(request.app.state, "email_sender", None)
+    return cast(EmailSender, configured) if configured is not None else build_email_sender(settings)
 
 
 def get_trip_planner(request: Request) -> TripPlanner:

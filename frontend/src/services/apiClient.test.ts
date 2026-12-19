@@ -7,6 +7,7 @@ import {
   readCookie,
   retryAfterSeconds,
 } from './apiClient.ts'
+import { authApi } from './authApi.ts'
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
@@ -130,6 +131,31 @@ describe('apiClient', () => {
       code: 'network_error',
       message: 'Could not reach the account service.',
     })
+  })
+
+  it('uses the email, code and reset grant in the password recovery request bodies', async () => {
+    const email = 'traveler@example.com'
+    const code = '012345'
+    const grant = 'synthetic-reset-grant-for-tests-only'
+    const password = 'synthetic-password-for-tests'
+    const message = { message: 'If an account exists, a password reset code has been sent.' }
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, message))
+      .mockResolvedValueOnce(jsonResponse(200, message))
+      .mockResolvedValueOnce(jsonResponse(200, { reset_grant: grant }))
+      .mockResolvedValueOnce(jsonResponse(200, { message: 'Password reset successful.' }))
+
+    await expect(authApi.forgotPassword(email)).resolves.toEqual(message)
+    await expect(authApi.resendPasswordCode(email)).resolves.toEqual(message)
+    const verified = await authApi.verifyPasswordCode(email, code)
+    await authApi.resetPassword(verified.reset_grant, password, password)
+
+    expect(fetchMock.mock.calls.map(([path, init]) => [path, init.method, JSON.parse(init.body)])).toEqual([
+      ['/api/v1/auth/forgot-password', 'POST', { email }],
+      ['/api/v1/auth/resend-otp', 'POST', { email }],
+      ['/api/v1/auth/verify-otp', 'POST', { email, code }],
+      ['/api/v1/auth/reset-password', 'POST', { reset_grant: grant, new_password: password, confirm_password: password }],
+    ])
   })
 
   it('reads Retry-After and includes the wait in rate-limit errors', async () => {

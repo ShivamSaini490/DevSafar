@@ -8,11 +8,14 @@ import aiosmtplib
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.core.logging import redact_exception_message
+from app.services.email_templates import password_reset_email, welcome_email
 
 logger = logging.getLogger(__name__)
 
 
 class EmailSender(Protocol):
+    async def send_welcome_email(self, *, recipient: str, name: str) -> None: ...
+
     async def send_password_reset_otp(
         self, *, recipient: str, code: str, expires_at: datetime
     ) -> None: ...
@@ -26,45 +29,37 @@ class SmtpEmailSender:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
+    async def send_welcome_email(self, *, recipient: str, name: str) -> None:
+        template = welcome_email(name)
+        await self._send(recipient, template.subject, template.text, template.html)
+
     async def send_password_reset_otp(
         self, *, recipient: str, code: str, expires_at: datetime
     ) -> None:
-        settings = self.settings
-        if not settings.smtp_host or not settings.smtp_from_email:
-            raise AppError(503, "email_unavailable", "Email delivery is not configured.")
-        message = EmailMessage()
-        message["From"] = settings.smtp_from_email
-        message["To"] = recipient
-        message["Subject"] = "Password reset code"
-        message.set_content(
-            f"{code}\nExpires at: {expires_at.isoformat()}\n"
-            "Ignore this email if you did not request it."
-        )
-        await aiosmtplib.send(
-            message,
-            hostname=settings.smtp_host,
-            port=settings.smtp_port,
-            username=settings.smtp_username,
-            password=settings.smtp_password.get_secret_value() if settings.smtp_password else None,
-            use_tls=settings.smtp_use_implicit_tls,
-            start_tls=settings.smtp_start_tls,
-            timeout=settings.smtp_timeout_seconds,
-        )
+        template = password_reset_email(code, expires_at)
+        await self._send(recipient, template.subject, template.text, template.html)
 
     async def send_email_change_otp(
         self, *, recipient: str, code: str, expires_at: datetime
     ) -> None:
+        await self._send(
+            recipient,
+            "Confirm your new DevSafar email",
+            f"{code}\nExpires at: {expires_at.isoformat()}\n"
+            "Ignore this email if you did not request this change.",
+        )
+
+    async def _send(self, recipient: str, subject: str, text: str, html: str | None = None) -> None:
         settings = self.settings
         if not settings.smtp_host or not settings.smtp_from_email:
             raise AppError(503, "email_unavailable", "Email delivery is not configured.")
         message = EmailMessage()
         message["From"] = settings.smtp_from_email
         message["To"] = recipient
-        message["Subject"] = "Confirm your new DevSafar email"
-        message.set_content(
-            f"{code}\nExpires at: {expires_at.isoformat()}\n"
-            "Ignore this email if you did not request this change."
-        )
+        message["Subject"] = subject
+        message.set_content(text)
+        if html is not None:
+            message.add_alternative(html, subtype="html")
         await aiosmtplib.send(
             message,
             hostname=settings.smtp_host,
@@ -78,6 +73,9 @@ class SmtpEmailSender:
 
 
 class DevelopmentOtpEmailFallback:
+    async def send_welcome_email(self, *, recipient: str, name: str) -> None:
+        logger.info("Welcome email skipped")
+
     async def send_password_reset_otp(
         self, *, recipient: str, code: str, expires_at: datetime
     ) -> None:
@@ -97,6 +95,19 @@ def build_email_sender(settings: Settings) -> EmailSender:
     if settings.environment == "development" and settings.dev_otp_email_fallback_enabled:
         return DevelopmentOtpEmailFallback()
     return SmtpEmailSender(settings)
+
+
+async def send_welcome_email_safely(
+    sender: EmailSender, *, recipient: str, name: str, request_id: str
+) -> None:
+    try:
+        await sender.send_welcome_email(recipient=recipient, name=name)
+    except Exception as exc:
+        # SMTP exceptions may contain customer data or credentials.
+        logger.warning(
+            "Welcome email delivery failed",
+            extra={"error_type": type(exc).__name__, "request_id": request_id},
+        )
 
 
 async def send_password_reset_otp_safely(

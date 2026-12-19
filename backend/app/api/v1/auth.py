@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response, status
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,6 +8,7 @@ from app.core.config import Settings
 from app.core.dependencies import (
     AuthContext,
     get_db_session,
+    get_email_sender,
     get_redis_client,
     get_request_settings,
     require_csrf,
@@ -16,6 +17,7 @@ from app.core.rate_limiter import RateLimitRule, enforce_rate_limit
 from app.schemas.auth import AuthResponse, LoginRequest, SignupRequest
 from app.schemas.user import MessageResponse, UserResponse
 from app.services.auth_service import AuthService
+from app.services.email_service import EmailSender, send_welcome_email_safely
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -27,11 +29,21 @@ def _client_ip(request: Request) -> str:
 @router.post("/signup", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def signup(
     payload: SignupRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_request_settings)],
+    email_sender: Annotated[EmailSender, Depends(get_email_sender)],
 ) -> UserResponse:
     user = await AuthService(db, settings).signup(
         name=payload.name, email=payload.email, password=payload.password
+    )
+    background_tasks.add_task(
+        send_welcome_email_safely,
+        email_sender,
+        recipient=user.email,
+        name=user.name,
+        request_id=getattr(request.state, "request_id", "unavailable"),
     )
     return UserResponse.model_validate(user)
 

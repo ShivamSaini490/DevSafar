@@ -1,4 +1,4 @@
-from typing import Annotated, cast
+from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from redis.asyncio import Redis
@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.dependencies import (
     get_db_session,
+    get_email_sender,
     get_redis_client,
     get_request_settings,
 )
@@ -20,20 +21,11 @@ from app.schemas.otp import (
 )
 from app.services.email_service import (
     EmailSender,
-    build_email_sender,
     send_password_reset_otp_safely,
 )
 from app.services.otp_service import GENERIC_FORGOT_MESSAGE, OtpEmailDelivery, OtpService
 
 router = APIRouter(prefix="/auth", tags=["password-reset"])
-
-
-def get_email_sender(
-    request: Request,
-    settings: Annotated[Settings, Depends(get_request_settings)],
-) -> EmailSender:
-    configured = getattr(request.app.state, "email_sender", None)
-    return cast(EmailSender, configured) if configured is not None else build_email_sender(settings)
 
 
 def _client_ip(request: Request) -> str:

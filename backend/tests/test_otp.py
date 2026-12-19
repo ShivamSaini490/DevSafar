@@ -1,5 +1,6 @@
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from types import SimpleNamespace
 from typing import Any
 
@@ -143,9 +144,11 @@ async def test_smtp_standard_ports_use_correct_tls_mode_and_timeout(
     expected_start_tls: bool,
 ) -> None:
     captured: dict[str, Any] = {}
+    messages: list[EmailMessage] = []
 
-    async def fake_send(_message: object, **kwargs: Any) -> tuple[dict[str, object], str]:
+    async def fake_send(message: EmailMessage, **kwargs: Any) -> tuple[dict[str, object], str]:
         captured.update(kwargs)
+        messages.append(message)
         return {}, "ok"
 
     monkeypatch.setattr("app.services.email_service.aiosmtplib.send", fake_send)
@@ -161,15 +164,34 @@ async def test_smtp_standard_ports_use_correct_tls_mode_and_timeout(
         smtp_timeout_seconds=7.5,
     )
 
-    await SmtpEmailSender(settings).send_password_reset_otp(
+    sender = SmtpEmailSender(settings)
+    await sender.send_password_reset_otp(
         recipient="recipient@example.test",
-        code="123456",
-        expires_at=utc_now(),
+        code="012345",
+        expires_at=datetime(2026, 12, 19, 9, 30, 12, tzinfo=UTC),
+    )
+    await sender.send_welcome_email(
+        recipient="recipient@example.test",
+        name="<strong>Test Traveler</strong>",
     )
 
     assert captured["use_tls"] is expected_use_tls
     assert captured["start_tls"] is expected_start_tls
     assert captured["timeout"] == 7.5
+
+    reset, welcome = messages
+    assert all(message["To"] == "recipient@example.test" for message in messages)
+    assert all(message.get_content_type() == "multipart/alternative" for message in messages)
+    reset_text, reset_html = (part.get_content() for part in reset.iter_parts())
+    welcome_text, welcome_html = (part.get_content() for part in welcome.iter_parts())
+    assert reset["Subject"] == "Your DevSafar password reset code"
+    assert "012345" in reset_text and "012345" in reset_html
+    assert "19 Dec 2026, 09:30:12 UTC" in reset_text and "19 Dec 2026, 09:30:12 UTC" in reset_html
+    assert "href=" not in reset_html
+    assert welcome["Subject"] == "Welcome to DevSafar"
+    assert "<strong>Test Traveler</strong>" in welcome_text
+    assert "&lt;strong&gt;Test Traveler&lt;/strong&gt;" in welcome_html
+    assert "<strong>Test Traveler</strong>" not in welcome_html
 
 
 @pytest.mark.asyncio
